@@ -1,6 +1,6 @@
 > The runtime is DeepSeek’s official [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness). This desktop app is a fork of [MochiNek0/dsh-desktop](https://github.com/MochiNek0/dsh-desktop).
 
-# DHS-tobkiri
+# DSH-tobkiri
 
 Tobkiri’s desktop client opens a local DeepSeek Harness session in a Tauri window. The goal is to let one plugin deliver both a workflow and the interface for it, so users can move from a conversation into tasks such as research or editing.
 
@@ -20,13 +20,13 @@ The desktop client inherited from MochiNek0 displays `dsh web` in the system Web
 Install Rust, Node.js 22.19.0 or later, and the [Tauri 2 prerequisites for your platform](https://v2.tauri.app/start/prerequisites/). On macOS or Linux, use the following commands.
 
 ```sh
-git clone https://github.com/harupipipipi/DHS-tobkiri.git
-cd DHS-tobkiri
+git clone https://github.com/harupipipipi/DSH-tobkiri.git
+cd DSH-tobkiri
 npm ci
-DSH_HOME="$HOME/.dhs-tobkiri-dev" npm run dev
+DSH_HOME="$HOME/.dsh-tobkiri-dev" npm run dev
 ```
 
-This example stores DSH sessions, settings, and credentials in `~/.dhs-tobkiri-dev`. Omitting `DSH_HOME` uses the DSH default, `~/.dsh`. If DSH is missing, first-time setup needs a network connection to download it.
+This example stores DSH sessions, settings, and credentials in `~/.dsh-tobkiri-dev`. Omitting `DSH_HOME` uses the DSH default, `~/.dsh`. If DSH is missing, first-time setup needs a network connection to download it.
 
 ## License and credits
 

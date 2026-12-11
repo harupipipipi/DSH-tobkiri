@@ -1,6 +1,6 @@
 > 実行基盤は DeepSeek 公式の [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) です。デスクトップアプリは [MochiNek0/dsh-desktop](https://github.com/MochiNek0/dsh-desktop) から fork しました。
 
-# DHS-tobkiri
+# DSH-tobkiri
 
 Tobkiri のデスクトップクライアントです。ローカルで起動した DeepSeek Harness の画面を Tauri のウィンドウで開きます。会話から調査や編集に進む手順（Flow）と、その作業に合った画面を、一つのプラグインとして追加できるようにするのが目標です。
 
@@ -20,13 +20,13 @@ MochiNek0 版から引き継いだクライアントは、OS の WebView に `ds
 Rust、Node.js 22.19.0 以降、OS に対応した [Tauri 2 の開発環境](https://v2.tauri.app/start/prerequisites/) を用意してください。macOS または Linux では次の手順で起動できます。
 
 ```sh
-git clone https://github.com/harupipipipi/DHS-tobkiri.git
-cd DHS-tobkiri
+git clone https://github.com/harupipipipi/DSH-tobkiri.git
+cd DSH-tobkiri
 npm ci
-DSH_HOME="$HOME/.dhs-tobkiri-dev" npm run dev
+DSH_HOME="$HOME/.dsh-tobkiri-dev" npm run dev
 ```
 
-この例では、開発用の DSH セッション・設定・認証情報を `~/.dhs-tobkiri-dev` に保存します。`DSH_HOME` を省略すると DSH の既定値 `~/.dsh` を使います。ローカルに DSH がない場合は、初回セットアップ時のダウンロードにネットワーク接続が必要です。
+この例では、開発用の DSH セッション・設定・認証情報を `~/.dsh-tobkiri-dev` に保存します。`DSH_HOME` を省略すると DSH の既定値 `~/.dsh` を使います。ローカルに DSH がない場合は、初回セットアップ時のダウンロードにネットワーク接続が必要です。
 
 ## ライセンスと謝辞
 
