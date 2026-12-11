@@ -1,93 +1,33 @@
-<div align="center">
+> The runtime is DeepSeek’s official [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness). This desktop app is a fork of [MochiNek0/dsh-desktop](https://github.com/MochiNek0/dsh-desktop).
 
-# dsh desktop
+# DHS-tobkiri
 
-A lightweight desktop client for DeepSeek Harness (`dsh web`), with phone access built in
+Tobkiri’s desktop client opens a local DeepSeek Harness session in a Tauri window. The goal is to let one plugin deliver both a workflow and the interface for it, so users can move from a conversation into tasks such as research or editing.
 
-**[Official Website · Download](https://dsh-desktop.cc.cd/en/)** · **English** · [简体中文](README.md)
+[日本語](README.md)
 
-<br/>
+## Available today
 
-[![Website](https://img.shields.io/badge/Website-dsh--desktop.cc.cd-2ea44f?logo=googlechrome&logoColor=white)](https://dsh-desktop.cc.cd/en/)
-[![Release](https://img.shields.io/github/v/release/MochiNek0/dsh-desktop?color=blue)](https://github.com/MochiNek0/dsh-desktop/releases)
-[![Tauri](https://img.shields.io/badge/Tauri-v2-24C8D8?logo=tauri&logoColor=white)](https://tauri.app/)
-![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/MochiNek0/badge.svg)](https://hub.xerj.org/contributors/MochiNek0)
+The desktop client inherited from MochiNek0 displays `dsh web` in the system WebView. DSH handles conversations, model settings, and tool execution. Plugins that support the DSH `web` profile can extend the sidebar and render custom tool results in a conversation.
 
-<br/>
-<br/>
+## Planned for Tobkiri
 
-<img src="docs/thumbnail-en.png" alt="dsh desktop preview" width="850" />
+- **Plugin interfaces and workflows** — A research plugin could show results on a board and pass the user’s selection to the next step.
+- **Operation approvals** — When a plugin requests a file change or an external transfer, a dedicated window will show the target and details. The Rust host will execute the operation the user approves.
 
-</div>
+## Run locally
 
-<br/>
-
-> **Unofficial project**: A third-party desktop client for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), not affiliated with DeepSeek. [Issues](https://github.com/MochiNek0/dsh-desktop/issues) and PRs welcome.
->
-> **Also try the official client**: DeepSeek now provides an official desktop app. Feel free to check it out at the [official DeepSeek Harness website](https://www.deepseek.com/harness/). The difference: this one installs in a few MB, and lets a phone in to the dsh on your computer.
-
-Starts the local `dsh web` in the background on launch and embeds it in a native window — no terminal, no port juggling. Sessions, credentials and config live in `$DSH_HOME` (default `~/.dsh`), the same ones your command-line `dsh` uses.
-
-## Features
-
-- **Connect a phone**: open **Connect a phone…** from the menu, scan the code with the phone's camera and click **Allow** on the computer — the phone's browser now has the dsh running on your computer, sessions and all, with no app to install. Pick one of three channels: **Local network** (same Wi-Fi, through nobody else's servers), **Tailscale** (anywhere, mobile data included) or **Cloudflare** (your own hostname, and the only one of the three with HTTPS; it switches itself off after 30 idle minutes and stays flagged in the tray while up). A pairing code lasts five minutes and works once, and every new device needs a yes from someone at the computer. A pairing holds for thirty days; drop one device, or all of them along with the key. Not a line of dsh is changed.
-- **Quick ask & global shortcuts**: Press a global shortcut (default `Ctrl+Alt+Space`, macOS `Ctrl+Option+Q`) to bring up a minimalist prompt box without opening the main window — pick a workspace, an existing session, or a model to send prompts in the background. Toggle the main window with `Ctrl+Alt+D` (`Ctrl+Option+D` on macOS), or send clipboard text straight into the active session draft. All shortcuts are customizable in the settings card.
-- **Status awareness & recent workspaces**: Tray and taskbar icons show runtime status at a glance (blue dot while running, orange badge when waiting for you); the tray menu lists active and waiting sessions for one-click jump; recent workspaces stay pinned in both the tray menu and the Windows taskbar jump list.
-- **Open any folder directly**: Pass a folder via `dsh-desktop <path>`, right-click a folder in the file manager ("Open in dsh" on Windows, macOS and Linux), or trigger via `dsh-desktop://open?path=` URL scheme to jump straight into that workspace.
-- **Light & cross-platform**: Tauri v2 on the system WebView, with no bundled browser engine. Installers are 2.5 MB on Windows, 6.3 MB on macOS, 4.1 MB on Debian, with a unified experience across Windows, macOS, and Linux.
-- **Works out of the box**: detects Node, installs `dsh` where needed, and picks a free loopback port so it never collides with an instance you started by hand. No administrator rights at any point.
-- **Everything is a plugin**: Not a single line of dsh source code is modified. Desktop enhancements (like system notifications and status signals) are provided as bundled plugins — remove them and dsh returns to a completely pristine state. Features a built-in visual plugin panel highlighting the [DSH Market](https://dshmarket.com) marketplace, with support for installing local plugins via the system file picker.
-- **Safe Mode (recover from broken plugins)**: Plugins load before `dsh web` binds its port, so a crashing plugin leaves the app stuck on the loading page — with the removal panel trapped behind the window that won't open. The loading page provides **Start without plugins**: all user plugins are temporarily unmounted from the layer stack (dsh's built-in layers remain untouched) for a clean launch, opening the panel directly so you can uninstall the culprit, then restore the rest via **Load plugins again** in the menu.
-- **Native integration**: theme and interface language follow dsh's own settings and switch without a restart; tray-resident with optional start at login; remembers window placement on relaunch without visual glitching; keeps the machine awake while a task is running (toggleable in settings); a system notification when a turn ends or dsh needs you, which returns to that session on click and takes allow/refuse style answers on the notification itself.
-
-## Installation
-
-Download the package for your system from the **[website](https://dsh-desktop.cc.cd/en/)** or [Releases](https://github.com/MochiNek0/dsh-desktop/releases), install, and open it. If no usable Node is found, the Runtime panel opens by itself and installs Node 24 in one click.
-
-| OS | Format | Size | Details |
-| :--- | :--- | :--- | :--- |
-| **Windows** | `.exe` (NSIS) | 2.5 MB | Needs WebView2; downloaded automatically if missing (verified) |
-| **macOS** | `.dmg` | 6.3 MB | Universal binary for Apple Silicon and Intel (verified) |
-| **Linux** | `.deb` / `.AppImage` | 4.1 MB / 79 MB | `.AppImage` carries its own WebKit, hence the size, but has the most complete self-updater support (verified on Debian) |
-
-## Notes
-
-- **Node version**: `dsh` needs Node.js 22.19.0 or newer. Neither Node nor `dsh` is bundled, so the first launch needs a connection if they are missing.
-- **Closing parks in the tray**: closing the window keeps an in-flight task alive. Use **Quit dsh** in the menu to exit for real.
-- **Auto update**: checked silently on launch, raised only when there is one, downloaded only with your consent. Update bundles are minisign-signed and refused if the signature does not verify.
-- **Verifying a download**: every release ships a `SHA256SUMS.txt` to check a hand-downloaded installer against. Download only from [Releases](https://github.com/MochiNek0/dsh-desktop/releases) or the website; the npm package named `dsh-desktop` is not this project.
-- **Security**: see [SECURITY.md](SECURITY.md) for the phone-connection security model and how to report a vulnerability privately. Please do not file security issues in public.
-- **Blocked by Gatekeeper on macOS**: right-click the app in Finder and choose "Open", or run `xattr -dr com.apple.quarantine /Applications/dsh-desktop.app`.
-- **Installing `github:` plugins**: pnpm blocks build scripts from git sources by default. If it fails, allow the package under `allowBuilds` in `$DSH_HOME/profiles/web/pnpm-workspace.yaml` as the panel describes.
-
-## Configuration
-
-| Variable | Description | Default |
-| :--- | :--- | :--- |
-| `DSH_BIN` | Absolute path to the `dsh` executable; highest priority, and skips the Node version check | Auto-detected from `PATH` |
-| `DSH_HOME` | Directory for `dsh` data, credentials and config | `~/.dsh` |
-
-## Development
-
-Requires Rust stable 1.82+ and Node.js 22+. Linux additionally needs `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`, `libxdo-dev`, `libssl-dev` and `build-essential`.
+Install Rust, Node.js 22.19.0 or later, and the [Tauri 2 prerequisites for your platform](https://v2.tauri.app/start/prerequisites/). On macOS or Linux, use the following commands.
 
 ```sh
-npm install     # install dependencies
-npm run dev     # development mode
-npm run build   # production bundle, written to src-tauri/target/release/bundle/
+git clone https://github.com/harupipipipi/DHS-tobkiri.git
+cd DHS-tobkiri
+npm ci
+DSH_HOME="$HOME/.dhs-tobkiri-dev" npm run dev
 ```
 
-## Links
+This example stores DSH sessions, settings, and credentials in `~/.dhs-tobkiri-dev`. Omitting `DSH_HOME` uses the DSH default, `~/.dsh`. If DSH is missing, first-time setup needs a network connection to download it.
 
-- **This Project**: [English](https://dsh-desktop.cc.cd/en/) · [中文](https://dsh-desktop.cc.cd/)
-- **Official Desktop App**: [DeepSeek Harness Official Download](https://www.deepseek.com/harness/)
-- **Upstream**: [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
-- **Friends**: [DSH Market](https://github.com/dsh-market/dsh-market) — the visual plugin market inside dsh; browse, search and install community plugins in one click ([dshmarket.com](https://dshmarket.com))
+## License and credits
 
-## License
-
-[MIT](LICENSE). Copyright © 2026 MochiNek0.
-
-v0.1.20 through v0.1.33 were released under the GNU AGPL-3.0; from v0.1.34 the project is MIT again. Every commit has a single author, so no one else's consent was needed for the change. The bundled plugin in `plugin/` (`dsh-desktop-signal`) has always been MIT; see [plugin/LICENSE](plugin/LICENSE).
+The desktop client builds on MochiNek0’s MIT-licensed work. Thanks to the DeepSeek Harness contributors for the conversation and plugin runtime. [Desktop client license](LICENSE) · [DeepSeek Harness license](https://github.com/deepseek-ai/deepseek-harness/blob/master/LICENSE)
