@@ -1,0 +1,42 @@
+{
+  "name": "tobkiri-workspace-kanban",
+  "version": "0.1.0",
+  "description": "Optional DSH Kanban shared only by approved Sessions of a registered Workspace",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "src/access.js",
+    "src/board.js",
+    "lib/client.js",
+    "cordis.patch.yml"
+  ],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": ">=0.3.0-rc.1"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/board.test.mjs",
+    "test:web": "node test/web.mjs"
+  },
+  "devDependencies": {
+    "esbuild-wasm": "0.25.11",
+    "playwright-core": "1.62.1"
+  }
+}
