@@ -1,0 +1,12 @@
+# Separate choice. No override of the current default or any shipped preset.
+- insert:
+    - id: preset-tobkiri-elapsed-context
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: tobkiri-elapsed-context
+        name: 1時間以上の間隔を伝える
+        description: 前回の回答完了から入力の受付まで1時間以上のときのみ、日時と経過秒を会話に追加します。ツールなし。
+        order: 850
+        plugins:
+          - id: tobkiri-elapsed-context
+            name: tobkiri-elapsed-context
