@@ -1460,7 +1460,7 @@ pub fn stall_watch() -> String {
     format!(
         r#"(function () {{
   var told = false;
-  var seen = false;
+  var bootStyle = null;
   var observer = null;
 
   function look() {{
@@ -1469,17 +1469,40 @@ pub fn stall_watch() -> String {
     // The overlay is only replaced once the app mounts, which is once every
     // plugin has come up -- so one seen and then gone is a boot that worked,
     // and every later mutation of a streaming page would be a scan for nothing.
-    if (boot !== null) seen = true;
-    else if (seen && observer !== null) {{
-      observer.disconnect();
+    if (boot === null) {{
+      if (bootStyle !== null) {{
+        observer.disconnect();
+        bootStyle.remove();
+      }}
+      return;
+    }}
+    // This is a different document from the desktop splash. Keep the spinner
+    // in place (its presence is the success/failure signal below) and let CSS
+    // follow live preference changes. Keep the rule out of the report text.
+    var spinner = boot.querySelector('[data-dsh-boot-spinner]');
+    if (spinner !== null) {{
+      if (bootStyle === null) {{
+        bootStyle = document.createElement('style');
+        bootStyle.textContent = '@media (prefers-reduced-motion: reduce) {{' +
+          '[data-dsh-boot] [data-dsh-boot-spinner] {{ animation: none; }} }}';
+        (document.head || document.documentElement).appendChild(bootStyle);
+      }}
+      // BootPage puts its own (possibly translated) hint after the spinner.
+      var hint = spinner.nextElementSibling;
+      if (hint && !hint.hasAttribute('role')) hint.setAttribute('role', 'status');
       return;
     }}
     // An overlay with no spinner under it. Never true on the way up: the card
     // is built with the spinner in it before the overlay is attached to
     // anything, so there is no moment where one is in the document without the
     // other.
-    if (boot === null || boot.querySelector('[data-dsh-boot-spinner]') !== null) return;
     told = true;
+    // Announce the failure heading, not every line of diagnostics. The card
+    // layout is a hint for accessibility only, never a condition for rescue.
+    var card = boot.firstElementChild;
+    var report = card && card.lastElementChild;
+    var title = report && report.firstElementChild;
+    if (title && !title.hasAttribute('role')) title.setAttribute('role', 'alert');
 
     // The card names what did not come up. Not parsed here -- the app
     // intersects this against the plugins it knows are installed, so the
