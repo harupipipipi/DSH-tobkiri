@@ -1,0 +1,3 @@
+- insert:
+    - id: tobkiri-scaffold
+      name: './scaffold.mjs'
