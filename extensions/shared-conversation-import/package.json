@@ -1,0 +1,27 @@
+{
+  "name": "dsh-tobkiri-shared-conversation-import",
+  "version": "0.1.0",
+  "description": "Preview a local, text-only Tobkiri share and explicitly create a new DSH session",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.cjs",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "cordis.patch.yml"],
+  "engines": { "dsh": ">=0.3.0-rc.1" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-session": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1"
+  },
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}
