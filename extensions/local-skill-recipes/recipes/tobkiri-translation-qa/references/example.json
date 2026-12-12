@@ -1,0 +1,28 @@
+{
+  "synthetic": true,
+  "input": {
+    "locale": "ja-JP",
+    "segment": "S3",
+    "source": "Save {count} drafts",
+    "candidate": "下書きを保存",
+    "protected": [
+      "{count}"
+    ],
+    "glossary": {
+      "draft": "下書き"
+    },
+    "surface": "保存ボタン"
+  },
+  "output": {
+    "segment": "S3",
+    "defect": "件数の変数が欠落",
+    "proposal": "下書きを{count}件保存",
+    "variable_count": 1,
+    "layout": "未確認"
+  },
+  "handoff": {
+    "to": "翻訳担当・UI確認ツール",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

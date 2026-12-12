@@ -1,0 +1,32 @@
+{
+  "synthetic": true,
+  "input": {
+    "base": "v1",
+    "head": "v2",
+    "path": "display/",
+    "owner": "実装A",
+    "reviewer": "検証B",
+    "fallback": "代理C",
+    "tests": [
+      {
+        "case": "旧形式",
+        "ref": "試験表L4",
+        "version": "v1",
+        "exit": 0
+      }
+    ]
+  },
+  "output": {
+    "branch": "練習/表示",
+    "change": "旧形式と新形式の両方を表示",
+    "gate": "v2での試験は未実行",
+    "review": "検証Bへ差分表を渡す案",
+    "rollback": "旧形式が読めなければ表示部をv1へ戻す案",
+    "ready": false
+  },
+  "handoff": {
+    "to": "既存の開発・レビュー機能",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

@@ -1,0 +1,26 @@
+{
+  "synthetic": true,
+  "input": {
+    "goal": "集合場所の確認",
+    "recipient": "連絡先A",
+    "summary": "集合場所は未定",
+    "consent": {
+      "call": "未確認",
+      "record": false,
+      "notify": false
+    },
+    "operator": "係B"
+  },
+  "output": {
+    "script": "集合場所の確認担当です。今お話しできますか。",
+    "hold": "発信同意待ち",
+    "recording": "不可",
+    "notification": "不可",
+    "escalate": "個人情報の確認は係Bへ"
+  },
+  "handoff": {
+    "to": "既存の音声・送信機能と人の担当",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

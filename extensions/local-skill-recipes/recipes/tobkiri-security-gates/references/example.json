@@ -1,0 +1,31 @@
+{
+  "synthetic": true,
+  "input": {
+    "asset": "練習資料v4",
+    "dependency": "教材変換器v1・発行元未確認",
+    "required": [
+      "読取"
+    ],
+    "requested": [
+      "読取",
+      "書込"
+    ],
+    "sandbox": "隔離先A",
+    "secret_mount": "不要",
+    "runtime_receipt": null
+  },
+  "output": {
+    "risk": "元資料への意図しない変更",
+    "control": "読取専用に限定",
+    "excess": [
+      "書込"
+    ],
+    "gate": "配布者と隔離確認待ち",
+    "execution": "記録なし・未確認"
+  },
+  "handoff": {
+    "to": "安全確認担当・既存の隔離実行管理",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

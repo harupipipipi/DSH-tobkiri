@@ -1,0 +1,24 @@
+{
+  "synthetic": true,
+  "input": {
+    "run": "練習R2",
+    "goal": "表の行数を確認",
+    "scope": "行数だけ",
+    "events": [
+      "担当Aが表v2を集計",
+      "確認要求Q3の応答なし"
+    ],
+    "next_owner": "確認係B"
+  },
+  "output": {
+    "confirmed": "表v2の集計記録",
+    "uncertain": "Q3",
+    "next": "確認係BがQ3の結果を照合",
+    "stop": "応答不明の間は再依頼しない"
+  },
+  "handoff": {
+    "to": "既存の作業管理・メモリ機能",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

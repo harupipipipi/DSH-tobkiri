@@ -1,0 +1,27 @@
+{
+  "synthetic": true,
+  "input": {
+    "event": "E4",
+    "origin": "窓口A・会話8",
+    "acl": "窓口Aのみ",
+    "request": "交換可否の確認",
+    "ticket": "課題7・受付中",
+    "approver": "交換係"
+  },
+  "output": {
+    "reply": "交換条件を担当に確認します。",
+    "dry_run": {
+      "ticket": "課題7",
+      "from": "受付中",
+      "to": "確認待ち"
+    },
+    "operator": "交換係",
+    "approval": "未取得",
+    "receipt": null
+  },
+  "handoff": {
+    "to": "既存の送信・課題管理ツールと業務責任者",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

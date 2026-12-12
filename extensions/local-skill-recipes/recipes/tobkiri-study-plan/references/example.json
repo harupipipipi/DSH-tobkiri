@@ -1,0 +1,26 @@
+{
+  "synthetic": true,
+  "input": {
+    "goal": "傾きを求める",
+    "time_minutes": 10,
+    "notes": {
+      "N1": "傾きは y の増分を x の増分で割る"
+    },
+    "previous": "未回答"
+  },
+  "output": {
+    "diagnostic": "xが2増え、yが6増えた。傾きは？",
+    "hint": "N1の分母を確認",
+    "answer_key": "6÷2=3（N1）",
+    "mastery": "未判定",
+    "review": [
+      "今日：別の数値で1問",
+      "翌日候補：式と理由を説明"
+    ]
+  },
+  "handoff": {
+    "to": "既存の検索・メモリ・予定機能",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

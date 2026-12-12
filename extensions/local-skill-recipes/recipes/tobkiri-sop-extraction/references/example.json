@@ -1,0 +1,38 @@
+{
+  "synthetic": true,
+  "input": {
+    "basis": "教材用に共有可",
+    "redactions": [
+      "氏名"
+    ],
+    "owner": "当番",
+    "events": {
+      "T1": "一覧3件を集計し、合計3件と照合した。"
+    }
+  },
+  "output": {
+    "state": "草稿",
+    "steps": [
+      {
+        "source": "T1",
+        "precondition": "対象一覧が確定",
+        "action": "一覧と集計結果の件数を照合",
+        "expected": "件数一致",
+        "on_failure": "公開を止め当番へ確認"
+      }
+    ],
+    "assumptions": [
+      "毎回照合するかは未確認"
+    ],
+    "approval": {
+      "reviewer": null,
+      "approved_at": null,
+      "reference": null
+    }
+  },
+  "handoff": {
+    "to": "手順責任者・既存ワークフロー管理",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

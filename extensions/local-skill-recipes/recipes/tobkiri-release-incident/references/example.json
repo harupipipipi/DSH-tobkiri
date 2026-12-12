@@ -1,0 +1,33 @@
+{
+  "synthetic": true,
+  "input": {
+    "candidate": "v4",
+    "target": "練習環境",
+    "ci": {
+      "run": "C7",
+      "steps": 0,
+      "label": "緑"
+    },
+    "previous": "v3",
+    "threshold": "10分で失敗3件",
+    "events": [
+      "09:00 失敗1件",
+      "09:03 失敗2件追加"
+    ],
+    "owner": "当番A"
+  },
+  "output": {
+    "ci_result": "試験実行の根拠なし",
+    "release": "保留",
+    "impact": "3件失敗",
+    "cause": "未特定",
+    "rollback_review": "当番Aがv3への復帰を検討",
+    "recovery": "未確認",
+    "follow_up": "当番Aが試験記録と復帰後10分の失敗数を照合"
+  },
+  "handoff": {
+    "to": "既存のCI・運用担当",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

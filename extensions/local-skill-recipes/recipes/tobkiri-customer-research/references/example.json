@@ -1,0 +1,39 @@
+{
+  "synthetic": true,
+  "input": {
+    "purpose": "手順書の課題",
+    "answers": [
+      {
+        "id": "P1",
+        "consent": "可",
+        "excerpt": "開始場所が分からない"
+      },
+      {
+        "id": "P2",
+        "consent": "撤回"
+      },
+      {
+        "id": "P3",
+        "consent": "可",
+        "excerpt": "冒頭の図で分かった"
+      }
+    ]
+  },
+  "output": {
+    "eligible_count": 2,
+    "observation": "開始場所を見つけにくい例が1件",
+    "support": [
+      "P1"
+    ],
+    "counterexample": [
+      "P3"
+    ],
+    "hypothesis": "図への気付き方で差が生じる可能性",
+    "next_question": "最初にどこを見ましたか"
+  },
+  "handoff": {
+    "to": "調査担当・既存の連絡ツール",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

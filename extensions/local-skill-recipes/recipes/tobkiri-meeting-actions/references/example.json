@@ -1,0 +1,45 @@
+{
+  "synthetic": true,
+  "input": {
+    "purpose": "展示色を決める",
+    "scope": "班内だけ",
+    "spans": {
+      "L1": "青案で合意。",
+      "L2": "係Aが見本を作る。",
+      "L3": "展示日は後で相談。"
+    }
+  },
+  "output": {
+    "decisions": [
+      {
+        "id": "D1",
+        "text": "青案を採用",
+        "source": "L1"
+      }
+    ],
+    "actions": [
+      {
+        "action_id": "A1",
+        "owner": "係A",
+        "task": "見本作成",
+        "due_date": null,
+        "due_date_confidence": "missing",
+        "source_evidence_ids": [
+          "L2"
+        ]
+      }
+    ],
+    "open": [
+      {
+        "text": "展示日",
+        "source": "L3"
+      }
+    ],
+    "draft": "青案で進めます。見本の締切と展示日を確認してください。"
+  },
+  "handoff": {
+    "to": "カレンダー・送信ツール",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "synthetic": true,
+  "input": {
+    "host": "v3",
+    "need": "表の表示",
+    "existing": "表示係A",
+    "candidates": [
+      {
+        "id": "B",
+        "owner": "表の表示",
+        "requires": "v3",
+        "publisher": "不明"
+      },
+      {
+        "id": "C",
+        "owner": "注釈",
+        "requires": "v4",
+        "publisher": "教材班"
+      }
+    ]
+  },
+  "output": {
+    "conflicts": [
+      "AとBの担当が重複",
+      "Cはv4が必要"
+    ],
+    "provenance": "Bの発行元は未確認",
+    "decision": "Aを維持",
+    "install_approved": false
+  },
+  "handoff": {
+    "to": "既存のプラグイン管理・導入承認",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

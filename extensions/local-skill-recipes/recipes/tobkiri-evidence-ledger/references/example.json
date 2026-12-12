@@ -1,0 +1,42 @@
+{
+  "synthetic": true,
+  "input": {
+    "question": "入場者数はいくつか",
+    "claims": {
+      "C1": "30人",
+      "C2": "全員再訪"
+    },
+    "sources": {
+      "S1": "集計係の一次台帳v1・行2：30人",
+      "S2": "案内係の二次要約v1・段落3：28人"
+    },
+    "citation": "資料ID:位置"
+  },
+  "output": {
+    "ledger": [
+      {
+        "claim": "C1",
+        "supports": [
+          "S1:行2"
+        ],
+        "contradicts": [
+          "S2:段落3"
+        ],
+        "review": "再入場の数え方を確認"
+      }
+    ],
+    "missing_claim_ids": [
+      "C2"
+    ],
+    "verified_export_allowed": false,
+    "outline": [
+      "来場者数：C1（未確定）",
+      "再訪：C2（根拠なし）"
+    ]
+  },
+  "handoff": {
+    "to": "検索・成果物作成ツール",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}
