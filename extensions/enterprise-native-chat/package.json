@@ -1,0 +1,15 @@
+{
+  "name": "dsh-tobkiri-enterprise-native-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Host-bound text chat translation for watsonx.ai and OCI Generative AI. No automatic registration or transport.",
+  "license": "MIT",
+  "exports": "./adapter.js",
+  "engines": { "node": ">=22.19.0", "dsh": "0.3.0-rc.1" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
+    "@deepseek-ai/cordis": "~4.2.0"
+  }
+}
