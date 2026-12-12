@@ -1,0 +1,30 @@
+{
+  "name": "dsh-tobkiri-direct-speed-review",
+  "version": "0.1.0",
+  "description": "Read-only, opt-in DSH speed comparison for attested direct routes.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "score.js"
+  ],
+  "engines": {
+    "dsh": "0.3.0-rc.1",
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --test test/speed.test.mjs",
+    "test:web": "node test/web.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1"
+  }
+}
