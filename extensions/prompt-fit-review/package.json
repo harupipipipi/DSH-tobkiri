@@ -1,0 +1,31 @@
+{
+  "name": "dsh-tobkiri-prompt-fit-review",
+  "version": "0.1.0",
+  "description": "Opt-in, redacted DSH instruction variant preview tied to the actual serving model and revision.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "fit.js",
+    "exercises.json"
+  ],
+  "engines": {
+    "dsh": "0.3.0-rc.1",
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --test test/fit.test.mjs",
+    "test:web": "node test/web.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1"
+  }
+}
