@@ -1,0 +1,41 @@
+{
+  "name": "tobkiri-reply-pair",
+  "version": "0.1.0",
+  "description": "Compare a selected input and reply only in the already loaded DSH Chat window",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib/client.js",
+    "cordis.patch.yml"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.1",
+    "node": "^24.22.3 || >=26.13.1"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/pair.test.mjs",
+    "test:web": "node test/web.mjs"
+  },
+  "devDependencies": {
+    "esbuild-wasm": "0.25.11",
+    "playwright-core": "1.62.1"
+  }
+}
