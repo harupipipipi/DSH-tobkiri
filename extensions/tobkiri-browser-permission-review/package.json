@@ -1,0 +1,43 @@
+{
+  "name": "tobkiri-browser-permission-review",
+  "version": "0.1.0",
+  "description": "Read-only local MV3 permission declaration comparison inside DSH Web",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib/client.js",
+    "cordis.patch.yml"
+  ],
+  "engines": {
+    "dsh": ">=0.3.0-rc.1",
+    "node": ">=22.19"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/review.test.mjs",
+    "test:official": "node --test test/official.test.mjs",
+    "test:ui": "node test/ui.mjs"
+  },
+  "devDependencies": {
+    "esbuild-wasm": "0.25.11",
+    "playwright-core": "1.62.1",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  }
+}
