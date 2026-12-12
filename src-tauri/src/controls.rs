@@ -1090,7 +1090,7 @@ pub(crate) fn dom_make() -> &'static str {
   }"#
 }
 
-/// `copyText(text, done)`, for the cards that hand the user something to paste
+/// `copyText(text, done, container?)`, for the cards that hand the user something to paste
 /// into a chat: a failure's diagnostics, a command to run.
 ///
 /// The async clipboard first, and `execCommand` behind it — the page is dsh's
@@ -1098,17 +1098,19 @@ pub(crate) fn dom_make() -> &'static str {
 /// counts either as a secure context. Both only work inside the click that
 /// asked for them, which is the only place these are called from.
 pub(crate) fn copier() -> &'static str {
-    r#"  function copyText(text, done) {
+    r#"  function copyText(text, done, container) {
     function fallback() {
       var area = document.createElement('textarea');
       area.value = text;
       area.setAttribute('readonly', '');
       area.style.cssText = 'position:fixed;top:0;left:0;opacity:0;pointer-events:none';
-      document.body.appendChild(area);
+      // A modal dialog makes the rest of the document inert.
+      var parent = container || document.body;
+      parent.appendChild(area);
       area.select();
       var ok = false;
       try { ok = document.execCommand('copy'); } catch (error) {}
-      document.body.removeChild(area);
+      parent.removeChild(area);
       done(ok);
     }
     if (navigator.clipboard && window.isSecureContext) {
@@ -1309,6 +1311,7 @@ pub fn script() -> String {
     let community = community();
     let maker = dom_make();
     let copier = copier();
+    let link_preview = include_str!("controls/link-preview.js");
     let icons = lucide();
     let watcher = theme_watcher("dsh-wc-dark");
     let corners = corners(&["dsh-wc", "dsh-wc-set", "dsh-wc-scrim"]);
@@ -1505,20 +1508,7 @@ pub fn script() -> String {
     }}
   }}
 
-  document.addEventListener('click', function (event) {{
-    if (event.defaultPrevented) return;
-    if (event.button !== 0) return;
-    var el = event.target;
-    while (el && el !== document && el.tagName !== 'A') {{
-      el = el.parentElement;
-    }}
-    if (!el || !el.href) return;
-    if (isExternal(el.href)) {{
-      event.preventDefault();
-      event.stopPropagation();
-      openExternal(el.href);
-    }}
-  }}, true);
+{link_preview}
 
   // dsh's account sign-in opens a blank tab during the click and only points it
   // at the authorize page once the host has handed one back. The window denies
