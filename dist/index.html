@@ -270,20 +270,6 @@
           opacity: 0.35;
         }
       }
-      /* The script draws the whale already built for these; see `built`. */
-      @media (prefers-reduced-motion: reduce) {
-        .hero .tile,
-        .bubble,
-        .mark,
-        .tagline,
-        .wave,
-        #status {
-          animation: none;
-        }
-        .wave i {
-          animation-duration: 3.6s;
-        }
-      }
       /* The app draws its cards over whatever page the window shows, this one
          included: the runtime chooser opens on it before dsh exists, the
          plugin guide on the first launch, and a dialog can be raised over
@@ -319,6 +305,22 @@
         border-radius: inherit;
         background: var(--accent);
         transition: width 240ms ease;
+      }
+      /* Keep the real status and download progress, not the movement between
+         updates. The canvas flight honours the same setting (see built). */
+      @media (prefers-reduced-motion: reduce) {
+        .hero .tile,
+        .bubble,
+        .mark,
+        .tagline,
+        .wave,
+        .wave i,
+        #status {
+          animation: none;
+        }
+        #progress-fill {
+          transition: none;
+        }
       }
       #error {
         display: none;
@@ -414,7 +416,7 @@
   </head>
   <body>
     <main>
-      <div class="hero" id="hero">
+      <div class="hero" id="hero" aria-hidden="true">
         <div class="tile"><canvas id="tile" width="34" height="34"></canvas></div>
         <canvas class="fly" id="fly" width="102" height="102"></canvas>
         <span class="bubble"></span>
@@ -430,11 +432,11 @@
         </span>
       </div>
       <p class="tagline" id="tagline"></p>
-      <div class="wave"><i></i><i></i><i></i><i></i><i></i></div>
-      <p id="status"></p>
+      <div class="wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+      <p id="status" role="status"></p>
       <div id="progress" hidden><div id="progress-fill"></div></div>
       <div id="error">
-        <h2 id="error-title"></h2>
+        <div role="alert"><h2 id="error-title"></h2></div>
         <pre id="error-detail"></pre>
         <div class="actions">
           <button id="error-fix" class="primary"></button>
@@ -476,6 +478,7 @@
         // parses, out of the same system locale everything else reads. See
         // src-tauri/src/i18n.rs — the two languages live inline there too.
         var zh = (window.__DSH_LANG__ || 'zh') === 'zh';
+        document.documentElement.lang = zh ? 'zh-CN' : 'en';
         function t(chinese, english) {
           return zh ? chinese : english;
         }
@@ -540,7 +543,8 @@
           hero.classList.add('built');
         }
 
-        if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        var reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+        if (reducedMotion.matches) {
           built();
         } else {
           // Each pixel starts somewhere on a ring around the tile and flies
@@ -561,6 +565,10 @@
           var ctx = fly.getContext('2d');
           var start = null;
           var frame = function (now) {
+            if (reducedMotion.matches) {
+              built();
+              return;
+            }
             if (start === null) start = now;
             var elapsed = now - start;
             ctx.clearRect(0, 0, 102, 102);
