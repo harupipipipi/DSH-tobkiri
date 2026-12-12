@@ -1,0 +1,34 @@
+{
+  "name": "tobkiri-preset-rule-preview",
+  "version": "0.1.0",
+  "description": "Preview versioned, literal Agent preset rules without applying them",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["index.js", "lib/client.js", "cordis.patch.yml"],
+  "engines": { "dsh": ">=0.3.0-rc.1", "node": ">=22.19" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/rules.test.mjs",
+    "test:ui": "node test/ui.mjs"
+  },
+  "dependencies": { "@deepseek-ai/schemastery": "3.20.0" },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "esbuild-wasm": "0.25.11",
+    "playwright-core": "1.62.1",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  }
+}
