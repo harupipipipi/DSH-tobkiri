@@ -1,0 +1,29 @@
+{
+  "synthetic": true,
+  "input": {
+    "goal": "検索条件の解除",
+    "component": "標準ボタン",
+    "revision": "画面v4",
+    "observations": {
+      "360px": "失敗表示でボタンが欄外",
+      "1280px": "通常状態の静止画で表示"
+    }
+  },
+  "output": {
+    "severity": "解除操作が困難",
+    "evidence": "画面v4・360px・失敗状態",
+    "proposal": "標準ボタンを折り返し可能な位置へ",
+    "unverified": [
+      "キーボード",
+      "拡大",
+      "動きの軽減"
+    ],
+    "retest": "両幅で失敗後に解除しフォーカスを確認",
+    "accepted": false
+  },
+  "handoff": {
+    "to": "既存のUI確認・開発担当",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

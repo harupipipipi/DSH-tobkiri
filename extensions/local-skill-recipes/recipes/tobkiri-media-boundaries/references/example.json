@@ -1,0 +1,27 @@
+{
+  "synthetic": true,
+  "input": {
+    "asset": "画像A・v1",
+    "license": "校内掲示のみ",
+    "purpose": "一般公開",
+    "privacy": "氏名欄あり",
+    "device": "検証端末の指定ウィンドウ"
+  },
+  "output": {
+    "status": "公開対象外",
+    "reasons": [
+      "許諾外の用途",
+      "氏名欄の除外が必要"
+    ],
+    "needs": [
+      "二次利用許諾",
+      "加工後の再確認"
+    ],
+    "input_authorized": false
+  },
+  "handoff": {
+    "to": "既存のメディア・端末操作担当",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

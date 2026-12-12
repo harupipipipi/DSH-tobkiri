@@ -1,0 +1,36 @@
+{
+  "synthetic": true,
+  "input": {
+    "reader": "展示担当",
+    "source": "集計表v3・行2〜3",
+    "counts": [
+      2,
+      3
+    ],
+    "formats": [
+      "文書",
+      "表",
+      "スライド"
+    ],
+    "scope": "内部"
+  },
+  "output": {
+    "document": "来場は計5人［集計表v3 行2〜3］",
+    "sheet": {
+      "cells": "B2:B3",
+      "formula": "SUM(B2:B3)",
+      "check": 5
+    },
+    "slide": {
+      "title": "来場は計5人",
+      "figure": "縦軸は人数、2日分を比較"
+    },
+    "rendered": false,
+    "share_approved": false
+  },
+  "handoff": {
+    "to": "既存のOffice・成果物プレビュー機能",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

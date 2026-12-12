@@ -1,0 +1,42 @@
+{
+  "synthetic": true,
+  "input": {
+    "question": "注文ごとの合計点数",
+    "source": "練習CSV v1・UTF-8",
+    "rows": [
+      [
+        "A",
+        2
+      ],
+      [
+        "A",
+        2
+      ],
+      [
+        "B",
+        3
+      ]
+    ],
+    "key": "注文ID",
+    "rule": "完全重複だけ除外"
+  },
+  "output": {
+    "row_counts": [
+      3,
+      2
+    ],
+    "sql_plan": "注文IDと点数の重複除外後に合計",
+    "notebook_order": [
+      "入力版照合",
+      "重複除外",
+      "検算"
+    ],
+    "manual_check": "2+3=5点",
+    "executed": false
+  },
+  "handoff": {
+    "to": "既存の分析・Office機能",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

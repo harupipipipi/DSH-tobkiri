@@ -1,0 +1,32 @@
+{
+  "synthetic": true,
+  "input": {
+    "document": "案内v2",
+    "pages": "PDF通し2〜3",
+    "anchor": "受付時間の段落",
+    "source": "十時受付",
+    "preferred": "10時受付",
+    "privacy": "公開案"
+  },
+  "output": {
+    "claim": "受付開始は10時",
+    "page_span": [
+      2,
+      3
+    ],
+    "quote_digest": "未計算",
+    "redline": {
+      "op": "置換",
+      "at": "受付時間の段落",
+      "from": "十時受付",
+      "to": "10時受付",
+      "reason": "数字表記の統一"
+    },
+    "review": "担当確認待ち"
+  },
+  "handoff": {
+    "to": "文書担当・既存のOffice機能",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "synthetic": true,
+  "input": {
+    "change": "案内文だけ変更",
+    "unit": "初回利用者",
+    "baseline": "40%",
+    "minimum_effect": "5ポイント",
+    "window": "7日以上",
+    "guardrail": "エラー率上昇1ポイント未満"
+  },
+  "output": {
+    "hypothesis": "初回完了率が上がる",
+    "assignment": "利用者ごとに固定の1対1無作為割付",
+    "metric": "初回完了者数÷割付済み初回利用者数",
+    "sample_size": "検出力と有意水準が未定のため保留",
+    "instrumentation": [
+      "割付",
+      "完了",
+      "エラー"
+    ],
+    "stop": "エラー率が1ポイント以上上昇",
+    "decision": "設計のみ・未判定"
+  },
+  "handoff": {
+    "to": "計測・分析担当",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

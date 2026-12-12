@@ -1,0 +1,26 @@
+{
+  "synthetic": true,
+  "input": {
+    "origin": "練習フォームA",
+    "screen": "v3",
+    "form": "展示希望日",
+    "fields": [
+      "希望日（第一）",
+      "希望日（第二）"
+    ],
+    "request": "希望日に4月3日",
+    "approval": null
+  },
+  "output": {
+    "mapping": "優先順位が曖昧",
+    "stop": "第一か第二かを確認",
+    "staged": false,
+    "approval": "未取得",
+    "receipt": null
+  },
+  "handoff": {
+    "to": "既存のブラウザー・送信機能",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

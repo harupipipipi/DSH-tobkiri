@@ -1,0 +1,33 @@
+{
+  "synthetic": true,
+  "input": {
+    "version": "練習v2",
+    "role": "要約係",
+    "rule": "日付がなければ不明と明記",
+    "style": "一行",
+    "fixtures": [
+      "4月2日開館",
+      "近日開館"
+    ]
+  },
+  "output": {
+    "checks": [
+      {
+        "input": 1,
+        "expected": "4月2日開館"
+      },
+      {
+        "input": 2,
+        "expected": "開館日不明",
+        "forbidden": "日付の補完"
+      }
+    ],
+    "migration_risk": "一行制限で不明の表示が落ちる",
+    "status": "試験案のみ"
+  },
+  "handoff": {
+    "to": "既存の指示編集・評価機能",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}

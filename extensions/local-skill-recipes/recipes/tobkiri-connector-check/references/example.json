@@ -1,0 +1,32 @@
+{
+  "synthetic": true,
+  "input": {
+    "publisher": "教材班",
+    "provenance": "配布票の発行元は未照合",
+    "namespace": "sample.notes",
+    "target": "練習環境B",
+    "purpose": "一覧の閲覧",
+    "requested_scopes": [
+      "notes.read",
+      "notes.write"
+    ]
+  },
+  "output": {
+    "necessary": [
+      "notes.read"
+    ],
+    "excess": [
+      "notes.write"
+    ],
+    "connection": "未確認",
+    "hold": [
+      "発行元照合",
+      "書込み要求の解除"
+    ]
+  },
+  "handoff": {
+    "to": "既存のコネクター設定・権限確認機能",
+    "status": "未実行",
+    "reason": "合成例。依頼も操作も行っていない。"
+  }
+}
