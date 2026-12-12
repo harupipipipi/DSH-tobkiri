@@ -1,0 +1,35 @@
+.tklm {
+  box-sizing: border-box; height: 100%; min-width: 0; overflow: auto;
+  padding: 16px; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere;
+}
+.tklm header,.tklm-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap }
+.tklm header strong { font-size: 16px }
+.tklm header strong,.tklm-line > :first-child { flex: 1 1 auto; min-width: 0 }
+.tklm fieldset,.tklm form:not(.tklm-line),.tklm label {
+  padding: 0; min-width: 0; margin: 0; border: none; display: flex; flex-direction: column; gap: 10px;
+}
+.tklm fieldset { margin-top: 16px }
+.tklm [role=status]:not(:empty) { font-size: 13px; margin-top: 8px }
+.tklm p { margin: 0; white-space: pre-wrap }
+.tklm small { font-size: 12px; opacity: .78 }
+.tklm button,.tklm input,.tklm textarea,.tklm article {
+  box-sizing: border-box; background: transparent; color: inherit; font: inherit;
+  min-width: 0; padding: 7px 10px; border: 1px solid #8886; border-radius: 9px;
+}
+.tklm article { padding: 12px }
+.tklm article .tklm-line { margin-top: 8px }
+.tklm article button { padding: 4px 8px; font-size: 13px }
+.tklm input { width: 100% }
+.tklm-line > input:first-child { flex: 1 1 90px }
+.tklm textarea { width: 100%; resize: vertical }
+.tklm button { cursor: pointer }
+.tklm button:hover:enabled { background-color: #8882 }
+.tklm button:disabled { cursor: default; opacity: .52 }
+.tklm button.tklm-group { text-align: left; overflow-wrap: anywhere }
+.tklm .tklm-badge { font-size: 12px; border-radius: 20px; padding: 0 9px; background: #8882 }
+.tklm button.tklm-primary,.tklm button.tklm-primary:hover:enabled {
+  background: #215fc9; border-color: transparent; color: #fff;
+}
+.tklm button.tklm-danger,.tklm button.tklm-danger:hover:enabled {
+  background: #bd382e; border-color: transparent; color: #fff;
+}
