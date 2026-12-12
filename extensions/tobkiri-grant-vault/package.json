@@ -1,0 +1,19 @@
+{
+  "name": "tobkiri-grant-vault",
+  "version": "0.1.0",
+  "description": "Dedicated OAuth grant provider for a trusted DSH Host",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "exports": "./lib/host.mjs",
+  "files": ["lib"],
+  "engines": { "node": ">=24.22.3", "dsh": "0.3.0-rc.1" },
+  "dependencies": {
+    "@deepseek-ai/cordis": "4.2.0",
+    "@deepseek-ai/dsh-atomic-write": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-authorization": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-credentials": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-launch-environment": "0.3.0-rc.1"
+  },
+  "scripts": { "test": "node --test test/vault.test.mjs" }
+}
