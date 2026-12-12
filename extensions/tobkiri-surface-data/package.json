@@ -1,0 +1,41 @@
+{
+  "name": "tobkiri-surface-data",
+  "version": "0.1.0",
+  "description": "A bounded JSON UI contract for DSH Web and a recording renderer",
+  "type": "module",
+  "license": "MIT",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./surface": "./src/surface.js",
+    "./record": "./src/record.js",
+    "./example": "./src/example.js",
+    "./sample.json": "./sample.json"
+  },
+  "files": [
+    "index.js",
+    "lib/client.js",
+    "cordis.patch.yml",
+    "src/surface.js",
+    "src/record.js",
+    "src/example.js",
+    "sample.json"
+  ],
+  "engines": { "node": ">=22.19.0", "dsh": ">=0.3.0-rc.1" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/surface.test.mjs",
+    "test:web": "node test/web.mjs"
+  },
+  "devDependencies": {
+    "esbuild-wasm": "0.25.11",
+    "playwright-core": "1.62.1"
+  }
+}
