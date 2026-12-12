@@ -1,0 +1,29 @@
+.tkk { box-sizing: border-box; height: 100%; min-width: 0; overflow: auto; padding: 14px;
+  font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.tkk fieldset,.tkk article,.tkk-form,.tkk-lane,.tkk label:not(.tkk-check) {
+  display: flex; flex-direction: column; min-width: 0; gap: 9px; padding: 0; margin: 0; border: 0;
+}
+.tkk fieldset { margin-top: 12px }
+.tkk .tkk-row,.tkk .tkk-check { display: flex; align-items: center; flex-wrap: wrap; gap: 6px }
+.tkk-row > :first-child:not(button,input[type=checkbox]),.tkk-row > input:not([type=checkbox]) { flex: 1; min-width: 80px }
+.tkk p { margin: 0 }
+.tkk small { font-size: 12px; opacity: .76 }
+.tkk input,.tkk select,.tkk button {
+  min-width: 0; max-width: 100%; padding: 6px 9px; border-radius: 8px; border: 1px solid #8886;
+  box-sizing: border-box; font: inherit; color: inherit; background: transparent;
+}
+.tkk select option { color: CanvasText; background: Canvas }
+.tkk input[type=checkbox] { appearance: auto }
+.tkk button { cursor: pointer; font-size: 13px }
+.tkk button:disabled { cursor: default; opacity: .42 }
+.tkk button:enabled:hover { background: #8882 }
+.tkk .tkk-primary,.tkk .tkk-primary:enabled:hover { color: white; background: #225ecc; border-color: transparent }
+.tkk .tkk-lanes { display: flex; overflow-x: auto; gap: 10px; min-height: 220px; padding-bottom: 10px }
+.tkk .tkk-lane { box-sizing: border-box; flex: 0 0 min(clamp(178px,calc((100% - 20px) / 3),240px),92%); padding: 10px; border-radius: 12px; background: #8881 }
+.tkk .tkk-lane button { padding: 4px 9px }
+.tkk article { padding: 10px; border: 1px solid #8884; border-radius: 10px; background: #fff1; gap: 6px }
+.tkk article .tkk-row { justify-content: space-between }
+.tkk article select { font-size: 13px }
+.tkk .tkk-hot,.tkk [role=alert] { background: #e586331f; padding: 4px 8px; border-radius: 6px; opacity: 1 }
+.tkk .tkk-check { padding-block: 4px }
+.tkk [role=alert] { margin-top: 10px }
