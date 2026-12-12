@@ -1,0 +1,12 @@
+{
+  "name": "dsh-local-diff-review",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pin and review local Git changes without applying them",
+  "license": "MIT",
+  "type": "module",
+  "bin": { "dsh-local-review": "cli.mjs" },
+  "files": ["cli.mjs", "snapshot.mjs"],
+  "engines": { "node": ">=22.19.0" },
+  "scripts": { "test": "node --test review.test.mjs" }
+}
