@@ -1,0 +1,6 @@
+{
+  "name": "dsh-profile-tobkiri-scaffold",
+  "private": true,
+  "dependencies": {},
+  "dsh": { "profile": { "bundles": [] } }
+}
