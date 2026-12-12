@@ -1,0 +1,26 @@
+.tkzip {
+  --edge: color-mix(in srgb, currentColor 18%, transparent);
+  --tint: color-mix(in srgb, currentColor 5%, transparent);
+  margin-block: .5rem; min-width: 0; max-width: 40rem;
+  font-size: 13px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.tkzip button {
+  font: inherit; color: inherit; background: transparent;
+  border: 1px solid var(--edge); border-radius: 8px; padding: 6px 12px; cursor: pointer;
+}
+.tkzip button:enabled:hover, .tkzip-row:has(input:enabled):hover { background: var(--tint); }
+.tkzip button:disabled { cursor: default; opacity: .55; }
+.tkzip .tkzip-main { color: #fff; background: #2257ae; border-color: transparent; }
+.tkzip .tkzip-main:enabled:hover { background: #174489; }
+.tkzip-panel { padding: 12px; border: 1px solid var(--edge); border-radius: 12px; }
+.tkzip header, .tkzip footer, .tkzip-row { display: flex; align-items: center; gap: 9px; }
+.tkzip header, .tkzip footer { justify-content: space-between; flex-wrap: wrap; }
+.tkzip footer { margin-top: 10px; }
+.tkzip footer span { flex: 1 1 100px; }
+.tkzip p { font-size: 12px; margin: 8px 0; opacity: .85; }
+.tkzip-row { padding: 8px 4px; border-bottom: 1px solid var(--edge); }
+.tkzip-row small { font: inherit; font-size: 12px; opacity: .8; flex: none; }
+.tkzip-row bdi { min-width: 0; flex: 1; unicode-bidi: isolate; }
+.tkzip-row bdi + span { flex: none; font-variant-numeric: tabular-nums; }
+.tkzip input { width: 16px; height: 16px; appearance: auto; margin: 0; flex: none; accent-color: #2257ae; }
+.tkzip label:has(input:enabled) { cursor: pointer; }
