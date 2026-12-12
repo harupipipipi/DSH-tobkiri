@@ -1,0 +1,22 @@
+{
+  "name": "tobkiri-config-history",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Profile-local, value-free receipts for opt-in DSH display presets",
+  "license": "MIT",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "cordis.patch.yml"],
+  "engines": { "node": ">=22.19.0", "dsh": ">=0.3.0-rc.1" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "scripts": { "test": "node --test test/history.test.mjs" }
+}
