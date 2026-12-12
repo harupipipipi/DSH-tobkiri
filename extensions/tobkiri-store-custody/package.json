@@ -1,0 +1,25 @@
+{
+  "name": "tobkiri-store-custody",
+  "version": "0.1.0",
+  "description": "Owner-reviewed lifecycle for two local DSH receipt-display preferences",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./cards": "./lib/cards.js",
+    "./grid": "./lib/grid.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "cordis.patch.yml"],
+  "engines": { "dsh": "0.3.0-rc.1", "node": ">=24.22.3" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "dependencies": { "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1", "zod": "4.6.6" },
+  "scripts": { "test": "node --test test/custody.test.mjs", "test:web": "node --test test/web.test.mjs" }
+}

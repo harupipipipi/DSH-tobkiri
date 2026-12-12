@@ -1,0 +1,7 @@
+- insert:
+    - id: tobkiri-store-custody
+      name: tobkiri-store-custody
+    - id: tobkiri-receipt-cards
+      name: tobkiri-store-custody/cards
+    - id: tobkiri-receipt-grid
+      name: tobkiri-store-custody/grid
