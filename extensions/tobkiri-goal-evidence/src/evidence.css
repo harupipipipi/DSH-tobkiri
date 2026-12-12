@@ -1,0 +1,35 @@
+.tge {
+  box-sizing: border-box; height: 100%; min-width: 0; overflow: auto; padding: 16px;
+  font-size: 14px; line-height: 1.5; overflow-wrap: anywhere;
+}
+.tge fieldset,.tge form,.tge .tge-card,.tge label {
+  display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; min-width: 0; border: 0;
+}
+.tge fieldset,.tge form { gap: 13px }
+.tge label { flex: 1; min-width: min(130px,100%); font-size: 13px }
+.tge .tge-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; justify-content: space-between }
+.tge p { margin: 6px 0 12px; font-size: 13px }
+.tge .tge-card p { margin: 0 }
+.tge .tge-goal { font-size: 17px; white-space: pre-wrap; overflow-y: auto; max-height: 130px }
+.tge .tge-card { padding: 12px; border-radius: 12px; border: 1px solid #8885; background: #8881 }
+.tge :is(button,select,input,textarea) {
+  min-width: 0; max-width: 100%; padding: 7px 10px; border: 1px solid #8886; border-radius: 8px;
+  box-sizing: border-box; background: transparent; color: inherit; font: inherit; font-size: 13px;
+}
+.tge textarea { font: 13px/1.45 ui-monospace, monospace; resize: vertical }
+.tge select option { background: Canvas; color: CanvasText }
+.tge button,.tge summary { cursor: pointer }
+.tge summary { list-style: disclosure-closed inside; font-size: 13px }
+.tge details[open] > summary { list-style: disclosure-open inside }
+.tge dl { margin: 8px 0; display: flex; flex-direction: column; gap: 6px; font-size: 12px }
+.tge dl div { display: grid; grid-template-columns: minmax(70px,24%) 1fr; gap: 6px }
+.tge dt { opacity: .74 }
+.tge dd { margin: 0 }
+.tge button:disabled { opacity: .55; cursor: default }
+.tge button:enabled:hover { background: #8882 }
+.tge button.tge-main,.tge button.tge-main:enabled:hover { background: #2559bb; border-color: transparent; color: white }
+.tge small { font-size: 12px; opacity: .8 }
+.tge output,.tge [role="alert"] { border-radius: 8px; padding: 4px 9px; background: #8882; font-size: 13px }
+.tge [data-status="pass"] { background: #16b87333 }
+.tge [data-status="fail"],.tge [role="alert"] { background: #fa66232b }
+.tge [data-status="unknown"] { background: #ddae2a2b }
