@@ -88,19 +88,21 @@ pre { padding: 16px; font: 12px/1.6 ui-monospace, monospace; white-space: pre-wr
 time { grid-area: time; font: 600 13px/1.3 ui-monospace, monospace; }
 .title { grid-area: title; font-size: 14px; line-height: 1.45; }
 .room { grid-area: room; line-height: 1.4; }
-.A .event {
-  height: 55px; padding: 0 16px; grid-template-columns: 48px minmax(0,1fr) max-content;
+[data-layout="list"] .event {
+  min-height: 55px; padding: 0 16px; grid-template-columns: 48px minmax(0,1fr) max-content;
   grid-template-areas: "time title tag" "time room tag"; gap: 1px 10px;
   align-content: center; border-bottom: 1px solid var(--line);
 }
-.A .title { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
-.B .frame { background: var(--paper); }
-.B .event {
+[data-titles="single"] .title { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+[data-layout="cards"] .frame { background: var(--paper); }
+[data-layout="cards"] .event {
   margin: 10px 12px; padding: 10px 14px; background: var(--card);
   grid-template-columns: max-content minmax(0,1fr) max-content;
   grid-template-areas: "time room tag" "title title title"; gap: 5px 10px;
   border-radius: 9px; border-left: 4px solid var(--ink);
 }
+[data-density="compact"][data-layout="cards"] .event { padding: 5px 10px; margin: 6px 8px; gap: 3px 8px; }
+[data-density="compact"][data-layout="list"] .event { min-height: 45px; padding: 0 8px; column-gap: 6px; }
 .fallback { display: grid; place-content: center; gap: 6px; text-align: center; }
 .fallback span { color: var(--muted); font-size: 13px; }
 @media (max-width: 1040px) {

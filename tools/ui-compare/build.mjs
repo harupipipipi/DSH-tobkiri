@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 const read = file => readFileSync(new URL(file, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const hash = (text, encoding) => createHash('sha256').update(text).digest(encoding);
 const css = read('./compare.css');
-const script = read('./compare.js');
+const script = read('./scene.js') + '\n' + read('./compare.js');
 const version = hash(JSON.stringify([read('./build.mjs'), css, script]), 'hex');
 const policy = [
   "default-src 'none'", "base-uri 'none'", "form-action 'none'",

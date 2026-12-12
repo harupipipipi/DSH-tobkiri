@@ -1,0 +1,26 @@
+{
+  "name": "dsh-tobkiri-ui-compare",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Compare two declarative agenda layouts in a DSH Web sidebar tab",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib/index.js", "lib/client.js", "cordis.patch.yml"],
+  "engines": { "dsh": ">=0.3.0-rc.1" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "scripts": {
+    "build": "node build.mjs > lib/client.js",
+    "prepack": "npm run build",
+    "test": "node --test tab.test.cjs ../compare.test.cjs"
+  }
+}

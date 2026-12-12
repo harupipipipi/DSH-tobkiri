@@ -1,0 +1,42 @@
+/* Shadow root: borrowing the standalone frame styles must not restyle DSH. */
+:host {
+  display: block; min-width: 0; width: 100%; height: 100%; overflow: auto; container-type: inline-size;
+  background: #f5f6f8; color: #192339; color-scheme: light;
+  font: 14px/1.6 system-ui, "Noto Sans CJK JP", sans-serif;
+  font-variant-numeric: tabular-nums; text-align: left; letter-spacing: normal;
+}
+main { padding: 18px 14px 28px; }
+h1 { font-size: 20px; }
+h2 { padding: 10px; font-size: 14px; gap: 7px; flex-wrap: wrap; }
+.source { font-size: 11px; }
+.stage { padding: 12px 8px; }
+dl { margin: 11px 0; }
+dl div { padding-left: 9px; }
+dt { font-size: 11px; }
+dd { font-size: 18px; }
+.controls, .sources, .source-field { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; }
+.controls { margin: 14px 0 8px; }
+.sources { grid-template-columns: 1fr; margin-bottom: 12px; }
+.source-field { grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: 3px 8px; }
+.field { display: grid; gap: 3px; font-weight: 600; color: #546279; }
+textarea, select, .source-field button {
+  color: #233965; font: 13px/1.45 system-ui,sans-serif; width: 100%; min-width: 0;
+  border: 1px solid #cdd6e4; border-radius: 7px; padding: 6px; background: white;
+}
+textarea { min-height: 78px; font: 12px/1.4 ui-monospace, monospace; overflow-wrap: anywhere; margin-top: 8px; }
+button { padding: 7px 12px; font-size: 13px; }
+select, .source-field button { height: 34px; cursor: pointer; }
+.source-field button:hover { background: #e5edff; }
+.warning { color: #93440b; grid-column: 1/-1; }
+.warning:empty { display: none; }
+.summary { margin: 10px 0 14px; font-weight: 600; color: #293850; }
+#pair { grid-template-columns: minmax(0,1fr); margin: 10px 0 15px; gap: 12px; }
+details { padding: 10px 0; }
+summary { cursor: pointer; }
+pre { max-height: 360px; overflow: auto; }
+@container (min-width: 730px) {
+  #pair[data-width="320"], .sources { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@container (min-width: 970px) {
+  #pair[data-width="440"] { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
