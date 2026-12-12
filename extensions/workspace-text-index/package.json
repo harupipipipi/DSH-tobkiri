@@ -1,0 +1,20 @@
+{
+  "name": "dsh-tobkiri-workspace-text-index",
+  "version": "0.1.0",
+  "description": "Explicitly selected local text files, indexed per DSH profile and workspace.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "files": ["index.js", "scope.js", "store.js", "cordis.patch.yml"],
+  "engines": { "node": ">=24.0.0", "dsh": ">=0.3.0-rc.1" },
+  "scripts": {
+    "test": "node --test test/index.test.mjs",
+    "test:cordis": "node --test integration/cordis.mjs"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" }
+  },
+  "peerDependencies": { "@deepseek-ai/cordis": "^4.2.0" },
+  "devDependencies": { "@deepseek-ai/cordis": "4.2.0" }
+}
