@@ -1,0 +1,22 @@
+{
+  "name": "tobkiri-mcp-import-guard",
+  "version": "0.1.0",
+  "description": "Review explicit MCP JSON locally and add only disabled, canonical loopback HTTP endpoints.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "cordis.patch.yml"],
+  "engines": { "dsh": "0.3.0-rc.1", "node": ">=24.22.3" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "scripts": { "test": "node --test test/guard.test.mjs", "test:web": "node --test test/web.test.mjs" }
+}
