@@ -1,0 +1,24 @@
+{
+  "name": "dsh-tobkiri-retrieval-models",
+  "version": "0.1.0",
+  "description": "Opt-in, host-only embedding and reranking service for DSH.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "files": ["index.js", "index.d.ts", "cohere.js", "cordis.patch.yml"],
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": ">=0.3.0-rc.1"
+  },
+  "scripts": {
+    "test": "node --test test/retrieval.test.mjs",
+    "test:cordis": "node --test integration/cordis.mjs"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" }
+  },
+  "peerDependencies": { "@deepseek-ai/cordis": "^4.2.0" },
+  "devDependencies": { "@deepseek-ai/cordis": "4.2.0" }
+}
