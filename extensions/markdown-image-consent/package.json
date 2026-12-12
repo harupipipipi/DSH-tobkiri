@@ -1,0 +1,12 @@
+{
+  "name": "dsh-tobkiri-markdown-image-consent",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/policy.test.mjs",
+    "test:web": "node test/web.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
+  }
+}
