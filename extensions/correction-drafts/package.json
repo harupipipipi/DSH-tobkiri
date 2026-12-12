@@ -1,0 +1,22 @@
+{
+  "name": "dsh-tobkiri-correction-drafts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Review selected corrections as local, disabled drafts for user-only DSH project skills.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.cjs",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "manage.mjs", "cordis.patch.yml"],
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "engines": { "dsh": ">=0.3.0-rc.1", "node": ">=22.19.0" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  }
+}
