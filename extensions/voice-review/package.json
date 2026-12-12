@@ -1,0 +1,22 @@
+{
+  "name": "dsh-tobkiri-voice-review",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local SenseVoice review and explicit edits for a DSH Web draft.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "cordis.patch.yml"],
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "engines": { "dsh": ">=0.3.0-rc.1" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  }
+}
