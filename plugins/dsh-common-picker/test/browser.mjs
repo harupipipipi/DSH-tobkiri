@@ -29,17 +29,32 @@ try {
   await page.addScriptTag({ content: readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8') });
   await page.evaluate(() => {
     const commands = new Map(), slots = new Map(), stops = [];
-    const sessions = { phase: 'ready', ids: ['s', 'b', 'archived'], byId: {
-      s: { displayTitle: 'Alpha', retainedBy: { mainView: 1 } },
-      b: { displayTitle: 'Beta' }, archived: { displayTitle: 'Hidden' },
-    } };
+    const known = { sessionListMetadata: { blank: false } };
+    const row = displayTitle => ({ displayTitle, blank: false, projectionValues: known });
+    const byId = {
+      s: { ...row('Alpha'), retainedBy: { mainView: 1 } }, b: row('Beta'),
+      archived: row('Archived'), child: { ...row('Child'), origin: 'subagent' },
+      empty: { displayTitle: 'Empty', blank: false, projectionValues: { sessionListMetadata: { blank: true } } },
+      cold: { displayTitle: 'Cold', blank: false },
+      left: row('Working'), right: row('Working'), named: row('Working（#1）'),
+    };
+    const sessions = { phase: 'ready', ids: Object.keys(byId), byId };
+    window.restores = 0;
+    window.owner = { ctx: { get(name) {
+      if (name !== 'conversation') throw Error('wrong service');
+      return { input: { for: scope => {
+        if (scope !== this) throw Error('wrong editor');
+        return { focus() { window.restores++; } };
+      } } };
+    } } };
     const state = { phase: 'ready', state: 'idle', archivedSessionIds: ['archived'],
       items: Array.from({ length: 26 }, (_, i) => ({ workspaceId: 'w' + i, title: 'Space ' + i })) };
     const ctx = {
       inject: (_, f) => f(ctx), effect: f => stops.push(f()),
       reflect: { provide: (key, value) => { ctx[key] = value; } },
       on: (name, fn) => { if (name === 'connection/reset') window.reset = fn; },
-      sessions: { list: { getSnapshot: () => sessions } }, workspaces: { list: { getSnapshot: () => state } },
+      sessions: { binding: id => id === 's' ? window.owner : undefined, list: { getSnapshot: () => sessions } },
+      workspaces: { list: { getSnapshot: () => state } },
       commandUi: { register(o) { commands.set(o.name, o); return () => commands.delete(o.name); } },
       slots: {
         inject: (_, cb) => cb(),
@@ -80,13 +95,18 @@ try {
   await composer.focus();
   await press('Enter');
   assert.ok(await focused(input));
-  assert.equal(await page.getByRole('checkbox').count(), 2);
+  assert.equal(await page.getByRole('checkbox').count(), 6);
+  assert.equal(await page.getByRole('checkbox', { name: /Empty|Archived|Child/ }).count(), 0);
+  assert.ok(await page.getByRole('checkbox', { name: /Cold.*未確認/ }).isDisabled());
+  const distinct = await dialog.locator('fieldset label').allInnerTexts();
+  assert.equal(new Set(distinct).size, distinct.length);
   await input.fill('bet');
   await press('ArrowDown');
   await press('Space');
   assert.ok(await page.getByRole('checkbox', { name: 'Beta' }).isChecked());
   await activate('確定');
   assert.ok(await focused(composer));
+  assert.equal(await page.evaluate(() => window.restores), 0);
   assert.match(await composer.getAttribute('aria-label'), /Beta/);
   assert.equal(await dialog.count(), 0);
 
@@ -95,7 +115,24 @@ try {
   await input.fill('unused');
   assert.equal(await page.getByRole('checkbox').count(), 0);
   await press('Escape');
-  assert.ok(await focused(composer));
+  assert.equal(await page.evaluate(() => window.restores), 1);
+  await page.evaluate(() => window.commands.get('tb-threads').ui.run({ sessionId: 's' }));
+  await activate('確定');
+  assert.equal(await page.evaluate(() => window.restores), 2);
+  await page.evaluate(() => {
+    window.commands.get('tb-threads').ui.run({ sessionId: 's' });
+    window.owner = { ...window.owner };
+  });
+  await press('Escape');
+  assert.equal(await page.evaluate(() => window.restores), 2, 'must not refocus a replacement Session');
+
+  await composer.press('Enter');
+  await page.getByRole('checkbox', { name: 'Alpha' }).check();
+  await page.evaluate(() => { delete window.stores.sessions.byId.s.projectionValues; });
+  await activate('確定');
+  assert.match(await page.getByRole('alert').textContent(), /前の選択/);
+  await press('Escape');
+  assert.match(await composer.getAttribute('aria-label'), /選択中: Beta$/);
 
   const settings = page.locator('#ui button').first();
   await settings.focus();

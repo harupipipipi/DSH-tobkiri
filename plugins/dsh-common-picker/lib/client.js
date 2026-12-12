@@ -159,7 +159,7 @@ window.__ModuleLoader__.load({
       return node;
     }
 
-    function modal(binding, target, previous, complete) {
+    function modal(binding, target, previous, complete, restoreComposer) {
       const anchor = document.activeElement;
       const dialog = element('dialog');
       dialog.setAttribute('aria-label', binding.label);
@@ -228,8 +228,9 @@ window.__ModuleLoader__.load({
       const picker = binding.start(target, previous, render, (value, selected) => {
         dialog.close();
         dialog.remove();
-        if (anchor?.isConnected) anchor.focus();
         complete(value, selected);
+        if (restoreComposer) restoreComposer();
+        else if (anchor?.isConnected) anchor.focus();
       });
       dialog.oncancel = e => { e.preventDefault(); picker.cancel(); };
       dialog.onkeydown = e => {
@@ -285,16 +286,24 @@ window.__ModuleLoader__.load({
           for (const cleanup of cleanups.reverse()) cleanup?.();
         };
         active.set(binding.id, { dispose, reset });
-        function open(target) {
+        function open(target, fromCommand = false) {
           if (!binding.available(target) || active.get(binding.id)?.dispose !== dispose) return;
           dialog?.picker.cancel();
+          // Slash actions borrow the exact retained editor. A bare DOM focus
+          // can leave the selection outside its contenteditable after close.
+          const owner = fromCommand && ctx.sessions.binding(target);
+          const restore = owner && (() => {
+            if (ctx.sessions.binding(target) !== owner ||
+                !(ctx.sessions.list.getSnapshot().byId[target]?.retainedBy?.mainView > 0)) return;
+            owner.ctx.get('conversation')?.input.for(owner.ctx).focus();
+          });
           const picker = modal(binding, target, memory.get(target)?.items ?? [], (value, items) => {
             dialog = undefined;
             if (value) {
               memory.set(target, { value, items });
               notify();
             }
-          });
+          }, restore);
           dialog = { picker, binding };
         }
         function Launcher({ target }) {
@@ -313,7 +322,7 @@ window.__ModuleLoader__.load({
             cleanups.push(ctx.commandUi.register({
               name: binding.command, label: () => binding.label,
               available: session => binding.available(session.sessionId),
-              ui: { kind: 'action', run: session => open(session.sessionId) },
+              ui: { kind: 'action', run: session => open(session.sessionId, true) },
             }));
           }
           for (const place of binding.surfaces) {
@@ -359,18 +368,53 @@ window.__ModuleLoader__.load({
         return state;
       }
       const title = (label, fallback) => (label || fallback).replace(/\s+/g, ' ').trim().slice(0, 160) || fallback;
+      // Multiple unnamed sessions often have exactly the same cwd basename.
+      // Disambiguate before paging, without exposing filesystem paths or IDs.
+      const time = new Intl.DateTimeFormat('ja-JP', { dateStyle: 'short', timeStyle: 'medium' });
+      function distinguish(items) {
+        const groups = new Map();
+        for (const item of items) {
+          if (!groups.has(item.label)) groups.set(item.label, []);
+          groups.get(item.label).push(item);
+        }
+        const used = new Set(groups.keys());
+        for (const group of groups.values()) {
+          if (group.length === 1) continue;
+          group.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id));
+          let index = 0;
+          for (const item of group) {
+            const stamp = item.updatedAt > 0 && item.updatedAt <= 8.64e15 ? time.format(item.updatedAt) + ' ' : '';
+            const original = item.label;
+            do {
+              const suffix = '（' + stamp + '#' + (++index) + '）';
+              item.label = original.slice(0, 160 - suffix.length) + suffix;
+            } while (used.has(item.label));
+            used.add(item.label);
+          }
+        }
+        return items;
+      }
       const sources = new Map([
-        ['local.workspaces', catalog('workspace', () => workspaceState().items.map(item => ({
+        ['local.workspaces', catalog('workspace', () => distinguish(workspaceState().items.map(item => ({
           id: item.workspaceId, label: title(item.title, 'ワークスペース'),
-        })))],
+        }))))],
         ['local.sessions', catalog('session', () => {
           const sessions = ctx.sessions.list.getSnapshot();
           if (sessions.phase !== 'ready') fail();
           const archived = new Set(workspaceState().archivedSessionIds);
-          return sessions.ids.filter(id => {
+          const known = [], unknown = [];
+          for (const id of sessions.ids) {
             const s = sessions.byId[id];
-            return s && !s.blank && s.origin !== 'subagent' && !archived.has(id);
-          }).map(id => ({ id, label: title(sessions.byId[id].displayTitle, '無題の会話') }));
+            if (!s || s.blank || s.origin === 'subagent' || archived.has(id)) continue;
+            // The official list uses blank=false on a cold projection miss.
+            // Never fetch history here. Only positive nonblank metadata may commit.
+            const blank = s.projectionValues?.sessionListMetadata?.blank;
+            if (blank === true) continue;
+            const item = { id, label: title(s.displayTitle, '無題の会話'), updatedAt: s.updatedAt };
+            if (blank === false) known.push(item);
+            else unknown.push({ ...item, disabledReason: '内容未確認。会話を開いてから再検索してください' });
+          }
+          return distinguish(known.concat(unknown));
         })],
       ]);
       // Only acknowledge a local selection. The common launcher retains it
@@ -394,9 +438,9 @@ window.__ModuleLoader__.load({
 
     function apply(ctx) {
       // Optional client services should never hold up an unrelated DSH boot.
-      ctx.inject(['slots', 'commandUi'], scope => {
+      ctx.inject(['slots', 'commandUi', 'sessions'], scope => {
         const register = install(scope);
-        scope.inject(['workspaces', 'sessions'], child => {
+        scope.inject(['workspaces'], child => {
           child.effect(() => references(child, register));
         });
       });
