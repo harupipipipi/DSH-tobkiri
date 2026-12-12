@@ -1,0 +1,34 @@
+{
+  "name": "tobkiri-video-timeline",
+  "version": "0.1.0",
+  "description": "A local-only clip timeline and WebVTT editor beside a DSH conversation",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["index.js", "lib/client.js", "cordis.patch.yml"],
+  "engines": { "dsh": ">=0.3.0-rc.1", "node": ">=22.19" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/project.test.mjs",
+    "test:ui": "node test/ui.mjs"
+  },
+  "devDependencies": {
+    "esbuild-wasm": "0.25.11",
+    "immer": "10.1.1",
+    "picomatch": "4.0.7",
+    "playwright-core": "1.62.1",
+    "react": "19.2.7",
+    "react-dom": "19.2.7",
+    "zustand": "4.5.7"
+  }
+}
