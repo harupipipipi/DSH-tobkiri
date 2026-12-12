@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "normalize-viewport",
+      "version": 1,
+      "operation": "viewport",
+      "evaluator": "exact-markup@1",
+      "fixture": "<head><meta content='width=480' name='viewport'><title>Demo</title></head><body></body>",
+      "expected": "<head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Demo</title></head><body></body>"
+    },
+    {
+      "id": "host-transport",
+      "version": 1,
+      "operation": "transport",
+      "evaluator": "exact-structure@1",
+      "fixture": null,
+      "expected": { "kind": "global", "name": "__DSH_TRANSPORT__", "value": { "ownsHost": true } }
+    },
+    {
+      "id": "install-links",
+      "version": 1,
+      "operation": "homescreen",
+      "evaluator": "each-link-once@1",
+      "fixture": "<html><head><title>Demo</title></head><body></body></html>",
+      "demoFixture": "<html><body></body></html>",
+      "expected": [
+        "<link rel=\"manifest\" href=\"/dsh-mobile-manifest.json\">",
+        "<link rel=\"apple-touch-icon\" href=\"/dsh-mobile-icon.png\">"
+      ]
+    }
+  ]
+}
