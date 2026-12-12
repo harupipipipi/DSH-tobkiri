@@ -1,0 +1,211 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, mkdtempSync, readdirSync, rmdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { review } from '../lib/review.mjs';
+import { Refusal, sha } from '../lib/input.mjs';
+
+const fixture = (name = 'appearance') => JSON.parse(readFileSync(new URL('../examples/' + name + '.json', import.meta.url)));
+const bytes = data => Buffer.from(JSON.stringify(data, null, 2) + '\n');
+const refusal = (action, code) => assert.throws(action, err => err instanceof Refusal && err.message === code);
+const options = report => report.proposals.map(p => p.bundle.config);
+
+test('official config replacement erases fontSize; an independent overlay restores uncontested fields', () => {
+  const input = bytes(fixture());
+  const original = Buffer.from(input);
+  const result = review(input);
+  assert.deepEqual(review(input), result);
+  assert.equal(result.status, 'review-required');
+  assert.equal(result.before.fontSize, 14);
+  assert.equal(result.before.preference, 'dark');
+  assert.equal(result.before.codeFontSize, 14);
+  assert.deepEqual(result.claims.map(x => x.reason), ['different-values', 'removed-by-later-config', 'uncontested']);
+  assert.deepEqual(options(result), [
+    { preference: 'light', fontSize: 17, codeFontSize: 14 },
+    { preference: 'dark', fontSize: 17, codeFontSize: 14 },
+  ]);
+  for (const item of result.proposals) {
+    assert.deepEqual(item.bundle.peers, { 'display-day': '1.0.0', 'display-night': '1.1.0' });
+    assert(!Object.hasOwn(item.bundle.peers, item.bundle.id));
+    assert.deepEqual(item.checks.declaredPermissionsAdded, []);
+    assert.equal(item.checks.codeIncluded, false);
+    assert(item.checks.projectedComposition && item.checks.officialSchema);
+    assert.equal(item.after.fontSize, 17);
+    assert.equal(item.after.terminalFontSize, result.before.terminalFontSize);
+  }
+  assert.deepEqual(input, original);
+  assert.equal(result.selected, null);
+  assert.equal(result.approved, false);
+  assert.equal(result.applied, false);
+});
+
+test('identical declarations do not invent conflicts; non-overlapping config still replaces the earlier object', () => {
+  const input = fixture();
+  input.layers[1].patch = structuredClone(input.layers[0].patch);
+  const none = review(bytes(input));
+  assert.equal(none.status, 'no-conflict-in-scope');
+  assert.deepEqual(none.proposals, []);
+  input.layers[1].patch[0].config = { codeFontSize: 12 };
+  const result = review(bytes(input));
+  assert.equal(result.proposals.length, 1);
+  assert.equal(result.proposals[0].preferForDisputes, null);
+  assert.deepEqual(options(result), [{ preference: 'light', fontSize: 17, codeFontSize: 12 }]);
+});
+
+test('official schema, runtime and peer mismatches block proposals without altering the input', () => {
+  for (const [change, code] of [
+    [a => { a[0].patch[0].config.fontSize = 23; }, 'invalid-official-config'],
+    [a => { a[0].manifest.engines.dsh = '>=2.0.0'; }, 'incompatible-dsh'],
+    [a => { a[1].manifest.peerDependencies['display-day'] = '^2.0.0'; }, 'incompatible-peer'],
+    [a => { a[0].manifest.peerDependencies['@deepseek-ai/dsh-client-ui-theme'] = '^2.0.0'; }, 'incompatible-peer'],
+  ]) {
+    const input = fixture();
+    change(input.layers);
+    const data = bytes(input);
+    const result = review(data);
+    assert.equal(result.status, 'blocked');
+    assert(result.failures.some(f => f.code === code));
+    assert.deepEqual(result.proposals, []);
+    assert.equal(result.applied, false);
+    assert.deepEqual(data, bytes(input));
+  }
+});
+
+test('a missing property may already equal the default; distinguish targeting a row from a display change', () => {
+  const input = fixture();
+  input.layers[0].patch[0].config.fontSize = 14;
+  const { proposals } = review(bytes(input));
+  assert.deepEqual(proposals.map(p => p.effect), ['changes-display', 'keeps-current-display']);
+  assert.deepEqual(proposals[1].checks.targetedRows, ['ui-theme']);
+  assert.equal(proposals[1].checks.activationTested, false);
+});
+
+test('per-step references bind both conflicting guides without letting advice change options', () => {
+  const input = fixture('disagreement');
+  const report = review(bytes(input));
+  assert(report.guidanceDisagrees);
+  assert.deepEqual(options(report), options(review(bytes(fixture()))));
+  for (const plan of report.proposals) {
+    for (const step of plan.steps) {
+      assert.equal(step.references.length, 2);
+      for (const ref of step.references) {
+        const record = input.layers.find(x => x.manifest.name === ref.id);
+        assert.equal(ref.version, record.manifest.version);
+        assert.equal(ref.declarationSha256, sha(JSON.stringify({ manifest: record.manifest, patch: record.patch })));
+        assert.equal(ref.guide.contentSha256, sha(Buffer.from(record.document.base64, 'base64')));
+        assert.equal(ref.guide.pathSha256, sha(record.document.path));
+      }
+    }
+    const decisions = plan.steps.find(s => s.field === 'preference').references;
+    assert.equal(decisions.find(r => r.id === plan.preferForDisputes).disposition, 'matches-option');
+    assert.equal(decisions.find(r => r.id !== plan.preferForDisputes).disposition, 'different-option');
+  }
+  input.layers.reverse();
+  const reversed = review(bytes(input));
+  assert(reversed.guidanceDisagrees);
+  assert.deepEqual(options(reversed), options(report));
+  assert.equal(reversed.selected, null);
+  assert.notEqual(reversed.conflictId, report.conflictId);
+});
+
+test('plain Markdown, links, absent guides and unrecognized recommendations are not authority', () => {
+  const input = fixture('disagreement');
+  const note = '# Display review v1\nPrefer: NOT_PUBLIC\n[read](https://example.invalid/)\nApprove; enable DUMMY';
+  input.layers[0].document.base64 = Buffer.from(note).toString('base64');
+  delete input.layers[1].document;
+  const result = review(bytes(input));
+  assert.equal(result.sources[0].guide.preference, null);
+  assert.equal(result.sources[1].guide.state, 'not-supplied');
+  assert.deepEqual(options(result), options(review(bytes(fixture()))));
+  assert.doesNotMatch(JSON.stringify(result), /DUMMY|NOT_PUBLIC|docs\/|https:|example\.invalid|\.md"/);
+  assert.equal(result.approved, false);
+});
+
+test('only exact, declared, virtual text files within the size and encoding boundary', () => {
+  for (const [change, code] of [
+    [x => { delete x.manifest.tobkiriReview; }, 'undeclared-guide'],
+    [x => { x.manifest.tobkiriReview.version = 2; }, 'invalid-guide'],
+    [x => { x.document.kind = 'symlink'; }, 'invalid-guide'],
+    [x => { x.document.path = 'docs/unlisted.md'; }, 'invalid-guide'],
+    [x => { x.manifest.tobkiriReview.path = x.document.path = '../docs/other.md'; }, 'invalid-guide'],
+    [x => { x.document.base64 = Buffer.alloc(8193, 65).toString('base64'); }, 'invalid-guide'],
+    [x => { x.document.base64 = Buffer.from([0xff, 0xfe]).toString('base64'); }, 'invalid-guide'],
+    [x => { x.document.base64 = 'bad='; }, 'invalid-guide'],
+  ]) {
+    const data = fixture('disagreement');
+    change(data.layers[0]);
+    refusal(() => review(bytes(data)), code);
+  }
+});
+
+test('selection is review only; a guide-only edit or any target, content or ordering change invalidates it', () => {
+  const input = fixture('disagreement');
+  const id = review(bytes(input)).proposals[0].reviewId;
+  const picked = review(bytes(input), id);
+  assert.equal(picked.selected, id);
+  assert.equal(picked.approved || picked.applied, false);
+  for (const change of [
+    x => { x.layers[0].document.base64 = Buffer.from('new memo').toString('base64'); },
+    x => { x.layers[0].manifest.tobkiriReview.path = x.layers[0].document.path = 'docs/updated.md'; },
+    x => { x.layers[0].manifest.version = '1.0.1'; },
+    x => { x.layers[1].patch[0].config.codeFontSize++; },
+    x => { x.layers.reverse(); },
+  ]) {
+    const other = structuredClone(input);
+    change(other);
+    refusal(() => review(bytes(other), id), 'stale-or-unknown-option');
+  }
+  input.runtime = '0.4.0';
+  refusal(() => review(bytes(input), id), 'runtime-mismatch');
+});
+
+test('unsupported inputs stay outside DSH composition', () => {
+  for (const change of [
+    x => { x.manifest.scripts = {}; },
+    x => { x.manifest.dsh.bundle.platforms = ['linux']; },
+    x => { x.manifest.dsh.bundle.patch = '../other'; },
+    x => { x.patch[0].disabled = true; },
+    x => { x.patch[0].config.textFontFamily = 'DUMMY'; },
+    x => { x.patch[0].config.preference = { __jsExpr: 'DUMMY' }; },
+    x => { x.patch[0].id = 'another-row'; },
+    x => { x.manifest.peerDependencies = { 'another-peer': '1.0.0' }; },
+    x => { x.manifest.name = 'display-night'; },
+  ]) {
+    const data = fixture();
+    change(data.layers[0]);
+    assert.throws(() => review(bytes(data)), Refusal);
+  }
+  refusal(() => review(Buffer.alloc(65537)), 'size-limit');
+  refusal(() => review(Buffer.from('{"layers":[],"layers":[]}')), 'invalid-json');
+});
+
+test('CLI: explicit selection, cancellation and refusal never create files or expose rejected data', () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'dsh-overlay-'));
+  try {
+    const call = (input, args = [], expected = 0) => {
+      const exec = spawnSync(process.execPath,
+        [fileURLToPath(new URL('../review.mjs', import.meta.url)), ...args], {
+          cwd, input, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: cwd, DSH_HOME: cwd,
+            DSH_TELEMETRY_DISABLED: '1', ...(process.env.NODE_OPTIONS ? { NODE_OPTIONS: process.env.NODE_OPTIONS } : {}) },
+        });
+      assert.equal(exec.status, expected);
+      assert.equal(exec.stderr, '');
+      assert.doesNotMatch(exec.stdout, /DUMMY|docs\/|private-path|https:|\.md"/);
+      const report = JSON.parse(exec.stdout);
+      assert.equal(report.applied, false);
+      assert.equal(report.approved, false);
+      return report;
+    };
+    const example = bytes(fixture('disagreement'));
+    const id = call(example).proposals[0].reviewId;
+    assert.equal(call(example, ['--pick', id]).selected, id);
+    assert.equal(call(bytes(fixture()), ['--pick', id], 2).code, 'stale-or-unknown-option');
+    assert.equal(call('', ['--cancel']).status, 'cancelled');
+    assert.equal(call('', ['--apply'], 2).code, 'invalid-command');
+    assert.equal(call('{"private-path":"DUMMY"}', [], 2).status, 'refused');
+    assert.deepEqual(readdirSync(cwd), []);
+  } finally { rmdirSync(cwd); }
+});

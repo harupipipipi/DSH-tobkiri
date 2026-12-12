@@ -1,0 +1,78 @@
+{
+  "format": "dsh-display-review/1",
+  "runtime": "0.3.0-rc.1",
+  "layers": [
+    {
+      "manifest": {
+        "name": "display-day",
+        "version": "1.0.0",
+        "engines": {
+          "dsh": ">=0.3.0-rc.1"
+        },
+        "peerDependencies": {
+          "@deepseek-ai/dsh-client-ui-theme": "0.3.0-rc.1"
+        },
+        "dsh": {
+          "manifestVersion": 1,
+          "bundle": {
+            "patch": "cordis.patch.yml"
+          }
+        },
+        "tobkiriReview": {
+          "version": 1,
+          "path": "docs/display.md"
+        }
+      },
+      "patch": [
+        {
+          "id": "ui-theme",
+          "config": {
+            "preference": "light",
+            "fontSize": 17
+          }
+        }
+      ],
+      "document": {
+        "kind": "file",
+        "path": "docs/display.md",
+        "base64": "IyBEaXNwbGF5IHJldmlldyB2MQpQcmVmZXI6IGRpc3BsYXktZGF5CgotIENvbXBhcmUgdGhlIGNob3NlbiBhcHBlYXJhbmNlIHdpdGggdGhlIGRlY2xhcmVkIGZhbGxiYWNrLgo="
+      }
+    },
+    {
+      "manifest": {
+        "name": "display-night",
+        "version": "1.1.0",
+        "engines": {
+          "dsh": ">=0.3.0-rc.1"
+        },
+        "peerDependencies": {
+          "display-day": "^1.0.0"
+        },
+        "dsh": {
+          "manifestVersion": 1,
+          "bundle": {
+            "patch": "cordis.patch.yml"
+          }
+        },
+        "tobkiriReview": {
+          "version": 1,
+          "path": "docs/display.md"
+        }
+      },
+      "patch": [
+        {
+          "id": "ui-theme",
+          "config": {
+            "preference": "dark",
+            "codeFontSize": 14
+          }
+        }
+      ],
+      "document": {
+        "kind": "file",
+        "path": "docs/display.md",
+        "base64": "IyBEaXNwbGF5IHJldmlldyB2MQpQcmVmZXI6IGRpc3BsYXktbmlnaHQKCi0gQ29tcGFyZSB0aGUgY2hvc2VuIGFwcGVhcmFuY2Ugd2l0aCB0aGUgZGVjbGFyZWQgZmFsbGJhY2suCg=="
+      }
+    }
+  ]
+}
