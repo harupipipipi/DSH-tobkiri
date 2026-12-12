@@ -1,0 +1,22 @@
+{
+  "name": "tobkiri-history-keys",
+  "version": "0.1.0",
+  "description": "Keyboard navigation and explicit levels for the existing DSH Web workspace and search trees.",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "cordis.patch.yml"],
+  "engines": { "dsh": ">=0.3.0-rc.1", "node": ">=24.22.3" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "scripts": { "test": "node --test test/keyboard.test.mjs" }
+}
