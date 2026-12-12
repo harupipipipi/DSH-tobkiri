@@ -1,0 +1,48 @@
+.tobkiri-month {
+  --ink: var(--dsw-alias-label-primary, CanvasText);
+  --paper: var(--dsw-alias-bg-base, Canvas);
+  --line: color-mix(in srgb, var(--ink) 16%, transparent);
+  --secondary: color-mix(in srgb, var(--ink) 72%, var(--paper));
+  --accent: light-dark(#1858be,#8ab9ff);
+  color: var(--ink); background: var(--paper); width:100%; height:100%;
+  min-width:0; overflow:auto; container-type:inline-size; font:14px/1.5 system-ui,sans-serif;
+}
+.tobkiri-month * { box-sizing:border-box }
+.tobkiri-month .tm-content { max-width:1060px; margin:auto; padding:calc(24px + var(--dsh-frame-top-clearance, 0px)) clamp(12px,3cqw,32px) 48px }
+.tobkiri-month header, .tobkiri-month nav { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:20px }
+.tobkiri-month h1 { font-size:20px; font-weight:600; margin:0 6px 0 0 }
+.tobkiri-month h2 { font-size:17px; margin:0 auto 0 0 }
+.tobkiri-month small { color:var(--secondary); font-size:12px }
+.tobkiri-month header small { margin-right:auto }
+.tobkiri-month button, .tobkiri-month input, .tobkiri-month textarea { font:inherit; border:1px solid var(--line);
+  border-radius:9px; color:inherit; background:transparent; padding:6px 10px; min-height:36px; min-width:0 }
+.tobkiri-month input:not([type=radio]), .tobkiri-month textarea { display:block; width:100%; font-size:16px }
+.tobkiri-month input[type=radio] { min-height:0; margin-right:5px }
+.tobkiri-month button { cursor:pointer; min-width:36px }
+.tobkiri-month button:hover:enabled { background:color-mix(in srgb,var(--accent) 9%,transparent) }
+.tobkiri-month button:disabled { opacity:.5; cursor:default }
+.tobkiri-month :focus-visible { outline:2px solid var(--accent); outline-offset:1px }
+.tobkiri-month .tm-body { display:grid; grid-template-columns:minmax(0,1fr) minmax(240px,32%); align-items:start; gap:28px }
+.tobkiri-month [role=grid] { display:grid; gap:4px; margin-bottom:12px }
+.tobkiri-month [role=row] { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; text-align:center }
+.tobkiri-month [role=columnheader] { padding:3px; color:var(--secondary) }
+.tobkiri-month button[role=gridcell] { display:flex; flex-direction:column; justify-content:flex-start; align-items:center;
+  gap:2px; min-width:0; min-height:clamp(50px,8cqw,72px); font-size:15px; padding:5px 0 }
+.tobkiri-month [role=gridcell] small { line-height:16px; border-radius:9px; padding:0 6px; color:white; background:#1954af }
+.tobkiri-month [aria-current=date] span { font-weight:700; text-decoration:underline; text-underline-offset:3px }
+.tobkiri-month [aria-selected=true] { color:var(--accent); background:color-mix(in srgb,var(--accent) 10%,transparent); border-color:var(--accent) }
+.tobkiri-month aside { padding:16px; border:1px solid var(--line); border-radius:14px; display:grid; gap:12px; min-width:0; overflow-wrap:anywhere }
+.tobkiri-month aside p { margin:0; white-space:pre-wrap }
+.tobkiri-month .tm-form { display:grid; gap:12px; min-width:0 }
+.tobkiri-month fieldset { border:1px solid var(--line); min-width:0; margin:0; border-radius:9px }
+.tobkiri-month fieldset label { display:flex; align-items:center; gap:4px; min-height:34px }
+.tobkiri-month .tm-task { display:grid; gap:4px; min-width:0 }
+.tobkiri-month .tm-task button { text-align:left; white-space:normal; overflow-wrap:anywhere }
+.tobkiri-month .tm-task b { color:var(--accent); font-variant-numeric:tabular-nums; margin-right:3px }
+.tobkiri-month button.primary, .tobkiri-month button.primary:hover:enabled { color:white; background:#1954af }
+@container (max-width:730px) {
+  .tobkiri-month .tm-body { grid-template-columns:minmax(0,1fr); gap:14px }
+  .tobkiri-month header, .tobkiri-month nav { margin-bottom:12px }
+  .tobkiri-month header small { order:3; flex-basis:100% }
+  .tobkiri-month h1 { margin-right:auto; font-size:17px }
+}
