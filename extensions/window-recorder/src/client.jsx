@@ -30,7 +30,7 @@ const messages = {
   picking: 'ブラウザーで保存先を選んでください。',
   folder: '共有の選択画面でウィンドウを1つ選んでください。タブや画面全体は録画できません。',
   choosing: '共有するウィンドウを選んでください。',
-  preview: '選んだ映像を表示中。対象・音声・保存先を確認してから開始してください。準備は60秒以内です。',
+  preview: '選んだ映像を表示中。対象・音声・保存先を確認し、共有開始から60秒が経つ前に録画を開始してください。',
   asking: 'マイクの許可を確認しています。候補の確認用入力は録音しません。',
   select: '使うマイクを選びます。この入力が失われた場合は録画を取り消します。',
   acquiring: '選んだマイクを確認しています。',
@@ -119,14 +119,16 @@ function Dialog({ authorized, close }) {
       <header><strong>ウィンドウ録画</strong>
         {recording ? <span data-alert>● 録画中　{view.elapsed} / {limit} 秒</span> : <span>ローカルのみ</span>}</header>
       {(screen || data) && <Video screen={screen} data={data} take={take}/>}
-      <div role="status">{messages[phase] ?? (recording ? '完了するには上限前に停止してください。' : '')}</div>
+      <div role="status">{confirm && !view.frame ? '映像を読み込んでいます。表示されるまで録画は開始できません。'
+        : messages[phase] ?? (recording ? '完了するには上限前に停止してください。' : '')}</div>
       {folder && <dl>
         {(title || phase === 'folder' || phase === 'choosing') && <>
           <dt>対象</dt><dd><bdi>{title ?? '未選択'}</bdi></dd>
           <dt>音声</dt><dd><bdi>{mic ?? (['asking', 'select', 'acquiring'].includes(phase) ? '選択中' : 'なし')}</bdi></dd>
         </>}
         <dt>保存先</dt><dd><bdi>{folder} / {name} / {filename}</bdi></dd>
-        {data && <><dt>サイズ</dt><dd>{(data.size / 1024).toFixed(0)} KiB</dd></>}
+        {data && <><dt>{phase === 'saved' ? '保存ファイルのサイズ' : '元の録画サイズ'}</dt>
+          <dd>{data.size < 1024 ? `${data.size} B` : `${(data.size / 1024).toFixed(0)} KiB`}</dd></>}
       </dl>}
       {phase === 'select' && view.choices.map((name, i) =>
         <button type="button" key={i} onClick={trusted(() => take.microphone(i))}><bdi>{name}</bdi></button>)}
@@ -140,7 +142,7 @@ function Dialog({ authorized, close }) {
       {confirm && !mic && <button type="button" onClick={trusted(() => take.microphones())}>マイクを許可・選択</button>}
       {recording && <button type="button" data-stop onClick={trusted(() => take.stop())}>停止して確認</button>}
       {phase === 'review' && <button type="button" data-primary onClick={trusted(() => take.save())}>保存</button>}
-      <button type="button" disabled={phase === 'saving'} onClick={cancel}>{recording || screen || phase === 'review' ? '取り消して破棄' : '閉じる'}</button>
+      <button type="button" disabled={phase === 'saving'} onClick={cancel}>{recording || screen || ['stopping', 'verifying', 'review'].includes(phase) ? '取り消して破棄' : '閉じる'}</button>
     </footer>
   </dialog>
 }
