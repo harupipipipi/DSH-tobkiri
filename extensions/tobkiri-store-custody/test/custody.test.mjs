@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { broker, validBook } from '../lib/custody.js';
 
 const peer = { principal: { kind: 'owner' }, id: 'local', signal: { aborted: false } };
@@ -215,4 +217,184 @@ test('a plausible but inconsistent owner, policy or usage phase fails closed', a
   const result = await x.status();
   result.receipts[0].action = 'erase';
   assert.equal(x.book().receipts[0].action, 'write');
+});
+
+test('the first peer write needs an allow receipt after a witnessed policy or owner change', async () => {
+  const x = await setup();
+  await x.act('paired', 'order');
+  await x.act('write', 'order', 'grid', 'newest');
+  x.cards();
+  await x.act('handoff', 'order');
+  x.mount('cards');
+  await x.act('paired', 'order');
+  const proposal = await x.preview('write', 'order', 'cards', 'oldest');
+  assert.equal(proposal.intent.action, 'allow');
+  await x.approve(proposal.id);
+  const broken = structuredClone(x.book());
+  broken.receipts[0].action = 'write';
+  await x.tables.data.put('main', broken);
+  assert.equal((await x.status()).error, 'missing');
+  assert.equal((await x.preview('private', 'order')).error, 'missing');
+  assert.deepEqual(x.book(), broken);
+});
+
+test('an older unrecorded grant is possible, but a retained peer write still proves paired mode', async () => {
+  const x = await setup();
+  await x.act('paired', 'order');
+  await x.act('write', 'order', 'grid', 'newest');
+  await x.act('write', 'order', 'grid', 'oldest');
+  for (let i = 0; i < 63; i++) await x.act('write', 'limit', 'cards', i % 2 ? 5 : 10);
+  assert.equal(x.book().receipts.at(-1).rev, 4);
+  assert(validBook('one', x.book()));
+  for (const mode of ['private', 'readonly']) {
+    const broken = structuredClone(x.book());
+    broken.stores.order.mode = mode;
+    assert.equal(validBook('one', broken), false);
+  }
+  await x.act('readonly', 'order');
+  assert(validBook('one', x.book()));
+});
+
+// Execute the shipped dialog callbacks against two in-memory brokers. No real
+// profiles, HTTP, browser or React scheduling; each repaint is explicit.
+function dialog(dispatch) {
+  let entry, manager, index;
+  const hooks = [], box = { showModal() {} }, input = { value: '' };
+  runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), {
+    window: { __ModuleLoader__: { load(spec) { entry = spec; } } }, location: { hostname: '127.0.0.1' },
+    AbortSignal: { timeout() {} },
+    async fetch(route, request) {
+      const who = route.split('/').at(-1);
+      const data = await dispatch(JSON.parse(request.body), who === 'owner' ? null : who);
+      return { ok: !data.error, json: async () => data };
+    },
+  });
+  const react = {
+    createElement(type, props, ...children) {
+      if (props?.ref) props.ref.current = type === 'dialog' ? box : input;
+      return { type, props, children };
+    },
+    useRef(value) { return hooks[index++] ??= { current: value }; },
+    useState(initial) {
+      const i = index++;
+      if (!(i in hooks)) hooks[i] = initial;
+      return [hooks[i], next => { hooks[i] = next; }];
+    },
+  };
+  const ctx = { inject(_, run) { run(ctx); }, slots: {
+    inject(_, run) { run(); }, register(_, value) { manager = value; },
+  } };
+  entry.factory(() => react).apply(ctx);
+  function render() {
+    const nodes = [];
+    function walk(item) {
+      if (Array.isArray(item)) return item.map(walk).join('');
+      if (!item?.type) return typeof item === 'string' || typeof item === 'number' ? String(item) : '';
+      const text = walk(item.children);
+      nodes.push({ ...item, text });
+      return text;
+    }
+    index = 0;
+    walk(manager({ wide: true }));
+    return nodes;
+  }
+  return {
+    input, message: () => render().find(n => n.props?.role === 'status').text,
+    async click(label) {
+      const button = render().find(n => n.type === 'button' && (n.text === label || n.props['aria-label'] === label));
+      assert(button && !button.props.disabled, label);
+      await button.props.onClick();
+      await new Promise(resolve => setImmediate(resolve));
+    },
+  };
+}
+
+test('a confirmed handoff stays confirmed if refresh fails or switches profile or enrolment', async () => {
+  for (const switched of [null, 'two', 'one']) {
+    const one = await setup(), two = instance(undefined, switched ?? 'two');
+    await two.act('register', null);
+    const untouched = structuredClone(two.book());
+    one.cards();
+    let confirmed, foreignViews = 0;
+    const ui = dialog(async (req, actor) => {
+      if (confirmed) {
+        if (!switched) throw Error('refresh unavailable');
+        if (actor) foreignViews++;
+        return two.ask(req, actor);
+      }
+      const result = await one.ask(req, actor);
+      if (req.op === 'approve') confirmed = result.receipt.id;
+      return result;
+    });
+    await ui.click('表示データの管理');
+    await ui.click('並び順を表へ引き渡す');
+    await ui.click('承認して確定');
+    assert.equal(one.book().stores.order.owner, 'grid');
+    assert.deepEqual(two.book(), untouched);
+    assert.match(ui.message(), /保存しました。/);
+    assert(ui.message().includes(confirmed) && ui.message().includes('one'));
+    assert.doesNotMatch(ui.message(), /結果を確認できません/);
+    assert.match(ui.message(), /再読込/);
+    assert.equal(foreignViews, 0);
+  }
+});
+
+test('a matching operation id alone does not confirm a different handoff revision or recipient', async () => {
+  for (const patch of [{ rev: 1 }, { to: 'cards' }, { slot: 'limit' }, { action: 'erase' }]) {
+    const one = await setup();
+    one.cards();
+    let id;
+    const ui = dialog(async (req, actor) => {
+      const result = await one.ask(req, actor);
+      if (req.op === 'approve') {
+        id = req.id;
+        Object.assign(result.receipt, patch);
+      }
+      return result;
+    });
+    await ui.click('表示データの管理');
+    await ui.click('並び順を表へ引き渡す');
+    await ui.click('承認して確定');
+    assert.match(ui.message(), /結果を確認できません/);
+    assert(ui.message().includes(id));
+    ui.input.value = id;
+    await ui.click('照合する');
+    assert.match(ui.message(), /保存確認済み：引き渡し/);
+    assert.equal(one.book().rev, 2);
+  }
+});
+
+test('losing the actual receipt stays unknown; lookup in another profile must not confirm it here', async () => {
+  const one = await setup(), two = instance(undefined, 'two');
+  const other = await two.act('register', null);
+  one.cards();
+  let id, active = one;
+  const ui = dialog(async (req, actor) => {
+    const r = await active.ask(req, actor);
+    if (req.op === 'approve') { id = r.receipt.id; throw Error('lost reply'); }
+    return r;
+  });
+  await ui.click('表示データの管理');
+  await ui.click('並び順を表へ引き渡す');
+  await ui.click('承認して確定');
+  assert.match(ui.message(), /結果を確認できません/);
+  assert(ui.message().includes(id));
+  await ui.click('再読込');
+  active = two;
+  ui.input.value = id; // Visible in the old profile, absent in the new one.
+  await ui.click('照合する');
+  assert.doesNotMatch(ui.message(), /見つかりません|保存確認済み/);
+  assert.match(ui.message(), /再読込/);
+  active = one;
+  await ui.click('再読込');
+  active = two;
+  ui.input.value = other.id;
+  await ui.click('照合する');
+  assert.doesNotMatch(ui.message(), /保存確認済み/);
+  active = one;
+  await ui.click('再読込');
+  ui.input.value = id;
+  await ui.click('照合する');
+  assert.match(ui.message(), /保存確認済み：引き渡し/);
+  assert.equal(one.book().receipts.filter(r => r.id === id).length, 1);
 });

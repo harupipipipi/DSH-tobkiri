@@ -9,6 +9,9 @@ window.__ModuleLoader__.load({
     const name = id => label[id] ?? (id ? id + '件' : 'なし');
     const other = actor => actor === 'cards' ? 'grid' : 'cards';
     const date = time => new Date(time).toLocaleString('ja-JP');
+    const sameIntent = (a, b) => ['slot', 'action', 'from', 'to', 'writer'].every(k => a[k] === b[k]);
+    const recorded = (view, receipt) => view.receipts.some(r => r.id === receipt.id
+      && r.rev === receipt.rev && r.at === receipt.at && sameIntent(r, receipt));
     const style = '.tc22{margin:auto;box-sizing:border-box;padding:22px;width:min(660px,94vw);max-height:88dvh;overflow:auto;'
       + 'border:1px solid #8794a04d;border-radius:18px;background:var(--dsw-alias-bg-layer-2,Canvas);'
       + 'color:var(--dsw-alias-label-primary,CanvasText);font:14px/1.55 system-ui;text-align:left;white-space:normal;overflow-wrap:anywhere}'
@@ -50,8 +53,9 @@ window.__ModuleLoader__.load({
       const [current, set] = useState(null), [preview, show] = useState(null);
       const [busy, wait] = useState(false), [message, tell] = useState('');
       const { view, role, settings } = current ?? {};
-      async function load(prefer) {
+      async function load(prefer, profile, receipt) {
         const data = await send({ op: 'status' });
+        if ((profile && data.profile !== profile) || (receipt && !recorded(data, receipt))) throw Error('stale');
         const active = data.active.includes(prefer) ? prefer : data.active[0];
         const visible = active && data.rev ? await send({ op: 'view', stamp: data.stamp }, active) : { settings: {} };
         set({ view: data, role: active, settings: visible.settings });
@@ -64,11 +68,14 @@ window.__ModuleLoader__.load({
         try { await fn(); }
         catch (error) {
           const known = { stale: '表示が古くなりました。再読込してやり直してください。',
+            'receipt-changed': '表示中の記録と照合結果が異なります。元のプロファイルを再読込し、同じ操作 ID で照合してください。',
             missing: '保存記録が不足しています。未使用として書き込めません。',
             expired: '確認の期限が切れたか、すでに使用済みです。操作票を確認してください。',
             denied: 'この環境では操作できません。', incompatible: '登録が重複しているか、形式や版が違います。' };
-          tell((approving ? '結果を確認できません。再実行せず、操作 ID で照合してください。' + preview.id + ' ' : '')
-            + (known[error.message] ?? '記録を確認できません。書き込まず、ホスト再起動後に確認してください。'));
+          tell(approving
+            ? '結果を確認できません。再実行せず、プロファイル ' + view.profile + ' で操作 ID を照合してください。' + preview.id
+              + (error.message === 'unknown' ? ' ホスト再起動後に確認してください。' : '')
+            : known[error.message] ?? '記録を確認できません。書き込まず、ホスト再起動後に確認してください。');
           set(null);
           show(null);
         } finally { lock.current = false; wait(false); }
@@ -80,10 +87,22 @@ window.__ModuleLoader__.load({
       });
       const finish = approve => run(async () => {
         const result = await send({ op: approve ? 'approve' : 'cancel', id: preview.id });
-        if (approve && result.receipt?.id !== preview.id) throw Error();
-        await load(role);
-        tell(approve ? '保存しました。操作 ID：' + preview.id : '取り消しました。');
+        const receipt = result.receipt;
+        if (approve ? receipt?.id !== preview.id || receipt.rev !== view.rev + 1
+          || !Number.isSafeInteger(receipt.at) || receipt.at <= 0 || !sameIntent(receipt, preview.intent)
+          : result.cancelled !== true) throw Error();
+        const outcome = approve ? '保存しました。プロファイル：' + view.profile + ' / 版 ' + receipt.rev
+          + ' / 操作 ID：' + preview.id : '取り消しました。';
         show(null);
+        // The acknowledgement already settled the operation. A later failed
+        // refresh (or a different profile at this origin) cannot undo it.
+        try {
+          await load(role, view.profile, receipt);
+          tell(outcome);
+        } catch {
+          set(null);
+          tell(outcome + ' 最新の表示は未確認です。同じプロファイルを再読込してください。');
+        }
       }, approve);
       const button = (text, click, props) => h('button', { type: 'button', disabled: busy, onClick: click, ...props }, text);
       function editor(slot) {
@@ -151,9 +170,12 @@ window.__ModuleLoader__.load({
               button('照合する', () => run(async () => {
                 const id = lookup.current.value;
                 if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(id)) return tell('操作 ID を確認してください。');
+                const source = view ?? await send({ op: 'status' });
                 const { receipt } = await send({ op: 'lookup', id });
-                tell(receipt ? '保存確認済み：' + name(receipt.action) + ' / 版 ' + receipt.rev + ' / ' + id
-                  : '操作票が見つかりません。結果は未確定です。');
+                if (receipt === null ? source.receipts.some(r => r.id === id)
+                  : receipt?.id !== id || !recorded(source, receipt)) throw Error('receipt-changed');
+                tell((receipt ? '保存確認済み：' + name(receipt.action) + ' / 版 ' + receipt.rev + ' / ' + id
+                  : '操作票が見つかりません。結果は未確定です。') + ' / プロファイル：' + source.profile);
               }))))));
     }
     function apply(ctx) {

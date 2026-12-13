@@ -51,18 +51,27 @@ export function validBook(scope, book) {
   // Check every ownership, usage and policy transition still evidenced by
   // the bounded receipt window. Missing earlier history is not inferred.
   for (const slot of slots) {
-    let owner, mode, phase;
+    let owner, mode, phase, needsAllowance = false;
     for (const receipt of [...book.receipts].reverse()) {
       const { action, from, to, writer } = receipt;
       if (receipt.slot && receipt.slot !== slot) continue;
       if (owner !== undefined && owner !== from) return false;
       owner = to;
-      if (['handoff', 'reset', 'erase', 'register'].includes(action)) mode = 'private';
+      if (['handoff', 'reset', 'erase', 'register'].includes(action) || modes.includes(action)) {
+        mode = modes.includes(action) ? action : 'private';
+        needsAllowance = true;
+      }
       if (action === 'reset' || action === 'register') phase = 'unused';
       if (action === 'erase') phase = 'erased';
-      if (modes.includes(action)) mode = action;
       if (writer) {
-        if (writer !== owner && mode !== undefined && mode !== 'paired') return false;
+        if (writer !== owner) {
+          // A grant can predate the retained window, but not a witnessed
+          // ownership or policy change. Any peer write proves paired mode
+          // at that revision; this evidence never creates a live grant.
+          if ((mode !== undefined && mode !== 'paired') || (needsAllowance && action !== 'allow')) return false;
+          mode = 'paired';
+          needsAllowance = false;
+        }
         phase = 'stored';
       }
     }
