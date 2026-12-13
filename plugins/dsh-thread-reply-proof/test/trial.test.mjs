@@ -177,3 +177,27 @@ test('the exact review deadline and a clock running behind registration both pre
     assert.equal(response.attempts, remaining === 1 ? 1 : 0);
   }
 });
+
+test('deadline updates the displayed phase before intake and on duplicates without replacing a settled result', async context => {
+  let now = 1_000_000;
+  context.mock.method(Date, 'now', () => now);
+  for (const name of names) {
+    const waiting = setup(name), held = setup(name), done = setup(name);
+    const { ticket } = held.receive();
+    await done.confirm(done.receive().ticket);
+    now = ticket.deadline - 1;
+    assert.equal(waiting.state().phase, 'registered');
+    assert.equal(held.state().phase, 'accepted');
+    now++;
+    assert.equal(waiting.state().phase, 'expired');
+    assert.equal(waiting.receive().phase, 'expired');
+    assert.equal(waiting.state().ticket, undefined);
+    const duplicate = held.receive('retry');
+    assert.equal(duplicate.code, 'duplicate');
+    assert.equal(duplicate.phase, 'expired');
+    assert.equal(duplicate.attempts, 0);
+    assert.equal((await held.confirm(ticket)).attempts, 0);
+    assert.equal(done.receive('retry').phase, 'confirmed');
+    assert.equal(done.state().attempts, 1);
+  }
+});

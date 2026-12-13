@@ -99,10 +99,14 @@
     };
   }
 
+  function expired(live, deadline) {
+    const now = Date.now() + (live.testAdvance ?? 0);
+    return !Number.isSafeInteger(now) || !Number.isSafeInteger(deadline) || now >= deadline || now < deadline - 120000;
+  }
+
   function check(r, live, deadline) {
     const { source, binding, scopes } = live;
-    const now = Date.now() + (live.testAdvance ?? 0);
-    if (!Number.isSafeInteger(now) || !Number.isSafeInteger(deadline) || now >= deadline || now < deadline - 120000) return 'expired';
+    if (expired(live, deadline)) return 'expired';
     if (!live.quotePresent) return 'missing';
     if (!live.mounted || live.locked || live.archived) return 'unavailable';
     if (live.sessionId !== r.session || live.generation !== r.generation ||
@@ -188,9 +192,13 @@
     let route, live, deadline, admitted, ticket;
     const outbox = [];
     let phase = 'disabled';
-    const state = (code = phase) => Object.freeze({
-      code, phase, attempts: outbox.length, ticket, attempt: outbox[0],
-    });
+    const state = code => {
+      // Expiry can coincide with a duplicate. Keep both facts visible; a
+      // settled trial must never be relabelled by the registration deadline.
+      const open = phase === 'registered' || phase === 'accepted';
+      const shown = open && (code === 'expired' || expired(live, deadline)) ? 'expired' : phase;
+      return Object.freeze({ code: code ?? shown, phase: shown, deadline, attempts: outbox.length, ticket, attempt: outbox[0] });
+    };
     function register(name) {
       if (phase !== 'disabled' || typeof name !== 'string' || !Object.hasOwn(routes, name)) return state('invalid');
       route = registration(name);
@@ -341,6 +349,14 @@
           dialog.current.showModal();
           return () => { trial.current?.close(); trial.current = null; };
         }, []);
+        React.useEffect(() => {
+          if (view.phase !== 'registered' && view.phase !== 'accepted') return;
+          const task = trial.current;
+          const timer = setTimeout(() => {
+            if (task && trial.current === task) show(task.state());
+          }, Math.max(0, view.deadline - Date.now()));
+          return () => clearTimeout(timer);
+        }, [view]);
         const start = () => {
           trial.current = createTrial();
           show(trial.current.register(name));
