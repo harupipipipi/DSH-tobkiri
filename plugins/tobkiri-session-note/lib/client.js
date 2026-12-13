@@ -52,10 +52,10 @@ window.__ModuleLoader__.load({
       }
       function accept(saved) {
         remember(null);
-        notify({ saved, value: saved.text, draftBase: null, message: '', error: '' });
+        notify({ saved, value: saved.text, draftBase: null, unconfirmed: '', message: '', error: '' });
       }
       async function run(save) {
-        if (state.busy) return;
+        if (state.busy || (save && state.unconfirmed)) return;
         const operation = save ? { op: 'save', revision: state.saved.revision, text: state.value } : { op: 'read' };
         notify({ busy: true, message: '', error: '' });
         try {
@@ -67,11 +67,17 @@ window.__ModuleLoader__.load({
             // A newer stored revision is NOT a new base for the draft. Only
             // an explicit choice in the conflict UI can save against it.
             remember(draft.base, draft.text);
-            notify({ saved: latest, value: draft.text, draftBase: draft.base,
+            notify({ saved: latest, value: draft.text, draftBase: draft.base, unconfirmed: '',
               message: conflict ? '保存が競合しました' : '未保存の下書きを復元しました' });
           }
         } catch {
-          notify({ error: save ? '保存できませんでした。入力は残っています。' : 'メモを読み込めませんでした。' });
+          // Even an HTTP error may arrive after the write has committed.
+          // Re-read this Session before offering to discard or resubmit the draft.
+          if (!save) {
+            notify({ unconfirmed: state.unconfirmed || '保存版未確認', error: 'メモを読み込めませんでした。' });
+          } else {
+            notify({ unconfirmed: '保存結果未確認', error: '保存結果を確認できません。入力を残したまま再読み込みしてください。' });
+          }
         } finally {
           notify({ busy: false });
           prune();
@@ -86,18 +92,18 @@ window.__ModuleLoader__.load({
         snapshot: () => state,
         edit(value) {
           if (state.busy || !state.saved) return;
-          const draftBase = value === state.saved.text ? null : state.draftBase ?? state.saved.revision;
+          const draftBase = !state.unconfirmed && value === state.saved.text ? null : state.draftBase ?? state.saved.revision;
           remember(draftBase, value);
           notify({ value, draftBase, message: '', error: '' });
         },
-        cancel: () => accept(state.saved),
+        cancel: () => { if (!state.busy && !state.unconfirmed) accept(state.saved); },
         reload: () => run(false),
         save: () => run(true),
       };
     }
 
     function Note({ store, visible }) {
-      const { saved, value, draftBase, busy, error, message } = React.useSyncExternalStore(store.subscribe, store.snapshot);
+      const { saved, value, draftBase, busy, error, message, unconfirmed } = React.useSyncExternalStore(store.subscribe, store.snapshot);
       const area = React.useRef(null);
       const loaded = saved !== null;
       React.useEffect(() => {
@@ -111,9 +117,10 @@ window.__ModuleLoader__.load({
         ? h('div', { role: 'alert' }, error, button('再読み込み', store.reload))
         : h('p', { role: 'status' }, '読み込み中…');
 
-      const conflict = draftBase !== null && draftBase !== saved.revision;
+      const conflict = !unconfirmed && draftBase !== null && draftBase !== saved.revision;
       const invalid = value.length > 65536 || value.includes('\0');
-      const status = busy ? '処理中…' : message || (draftBase !== null ? '未保存' : saved.revision ? '保存済み' : '新規メモ');
+      const status = busy ? '処理中…' : unconfirmed || message ||
+        (draftBase !== null ? '未保存' : saved.revision ? '保存済み' : '新規メモ');
       return h('section', { 'aria-label': '会話メモ', style: {
         display: 'flex', flexDirection: 'column', gap: 12, padding: 16, boxSizing: 'border-box',
         height: '100%', minWidth: 0, overflow: 'auto', fontSize: 14,
@@ -132,8 +139,9 @@ window.__ModuleLoader__.load({
         h('pre', { style: { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 140, overflow: 'auto' } },
           saved.text || '（空のメモ）')),
       h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-        button(conflict ? '自分の入力で更新' : '保存', store.save, invalid || (saved.revision > 0 && draftBase === null)),
-        draftBase !== null && button(conflict ? '保存版を使う' : 'キャンセル', store.cancel)));
+        unconfirmed ? button('再読み込み', store.reload) :
+          button(conflict ? '自分の入力で更新' : '保存', store.save, invalid || (saved.revision > 0 && draftBase === null)),
+        !unconfirmed && draftBase !== null && button(conflict ? '保存版を使う' : 'キャンセル', store.cancel)));
     }
 
     function apply(ctx) {

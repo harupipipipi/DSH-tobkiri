@@ -75,7 +75,7 @@ test('empty conversation → edit, discard, write failure, reopen, new origin an
   await input.fill(note);
   await page.route(first.url, route => route.fulfill({ status: 503, json: {} }), { times: 1 });
   await button('保存').click();
-  await page.getByText(/保存できません/).waitFor();
+  await page.getByText(/保存結果未確認/).waitFor();
   await page.evaluate(() => window.showNote(null));
   await input.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: '会話メモ' }).click();
