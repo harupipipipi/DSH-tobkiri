@@ -38,6 +38,7 @@ function Editor({ remote, canWrite }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const [consented, consent] = useState(false)
+  const [interrupted, setInterrupted] = useState(false)
   const session = useRef({})
 
   function reset() {
@@ -71,6 +72,7 @@ function Editor({ remote, canWrite }) {
     active.busy = true
     setBusy(true)
     setError(false)
+    setInterrupted(false)
     try { await task(active) }
     catch {
       if (active === session.current) {
@@ -138,12 +140,15 @@ function Editor({ remote, canWrite }) {
 
   const dirty = state && Object.keys(policy).some(key => policy[key] !== state[key])
   const disabled = busy || !!preview
+  const requesting = busy && consented && !result
+  const uncertain = result?.verdict === 'uncertain'
   return <section className="tfd-review">
     <style>{css}</style>
     <h3>公開・納品前の原稿レビュー</h3>
     <p>入力した原稿だけを、既定とは異なるモデルで確認します。公開・納品・操作の承認は行いません。</p>
     <button type="button" disabled={disabled} onClick={() => load(false)}>{state ? '設定を再読込' : 'このプロファイルの設定を開く'}</button>
-    {error && <p role="alert" className="tfd-warning">確認できませんでした。設定変更・有効期限・接続状態を確認し、設定を再読込してください。自動再送はありません。</p>}
+    {error && <p role="alert" className="tfd-warning">確認できませんでした。設定変更・有効期限・接続状態を確認し、設定を再読込してください。依頼後は送信や課金の有無が不明な場合があります。自動再送はありません。</p>}
+    {interrupted && <p role="alert" className="tfd-warning">中止できたかどうかとレビュー結果は未確認です。送信済みの内容や発生した料金は取り消せません。</p>}
     {state && <>
       <fieldset disabled={disabled || !canWrite}>
         <legend>この画面の判定条件</legend>
@@ -182,6 +187,9 @@ function Editor({ remote, canWrite }) {
           <p>対象版 SHA-256：<code>{preview.hash}</code></p>
           {!ack && <p>照合期限：{new Date(preview.expires).toLocaleTimeString('ja-JP')}</p>}
           {!result && <>
+            {requesting
+              ? <p role="status">レビューを依頼中です。送信済みの内容や発生した料金は取り消せません。</p>
+              : <p>プレビューです。原稿はまだモデルに送っていません。</p>}
             <h3>送信する指示と資料</h3>
             <pre>{system}</pre><pre>{message(draft)}</pre>
             <label><input type="checkbox" checked={consented} disabled={busy} onChange={e => consent(e.target.checked)}/> 上記をこのモデルに送ります。API 利用料が発生する場合があります。</label>
@@ -193,11 +201,17 @@ function Editor({ remote, canWrite }) {
             <p>残るリスク：{result.risk}</p>
             <p>公開・納品は未実行です。モデルの指摘は参考情報です。</p>
             {!ack && <button type="button" className="tfd-primary" disabled={busy} onClick={confirm}>
-              {result.needsRevision ? '指摘を確認する（要修正のまま）' : 'この版の指摘を確認済みにする'}
+              {uncertain ? '指摘を確認する（判定不能のまま）'
+                : result.needsRevision ? '指摘を確認する（要修正のまま）' : 'この版の指摘を確認済みにする'}
             </button>}
-            {ack && <p className="tfd-warning">{ack.needsRevision ? '要修正。原稿を直してから再度レビューしてください。' : 'この版のレビューを確認しました。操作の承認ではありません。'}</p>}
+            {ack && <p className="tfd-warning">{uncertain
+              ? (ack.needsRevision ? '判定不能です。この版は確認済みになりません。' : '指摘を読みました。判定不能のままで、操作の承認ではありません。')
+              : ack.needsRevision ? '要修正。原稿を直してから再度レビューしてください。' : 'この版のレビューを確認しました。操作の承認ではありません。'}</p>}
           </div>}
-          <button type="button" onClick={reset}>{ack ? '原稿に戻る' : '取り消して原稿に戻る'}</button>
+          <button type="button" onClick={() => { setInterrupted(requesting); reset() }}>
+            {ack ? '原稿に戻る' : result ? '結果を閉じて原稿に戻る'
+              : requesting ? '中止を依頼して原稿に戻る' : '取り消して原稿に戻る'}
+          </button>
         </article>}
       </>}
     </>}
