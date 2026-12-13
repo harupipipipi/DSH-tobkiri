@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { exercise } from './host.mjs'
+import { walkthrough } from '../demo.mjs'
 
 const trial = (name, scenario) => test(name, () => exercise(scenario))
 const denied = work => assert.rejects(work, { code: 'remote-access/denied' })
@@ -236,4 +237,54 @@ trial('a concurrent downgrade blocks a pending write, revokes old approvals and 
   const row = await say(h, h.ann, 'Now visible', 'p4')
   assert.equal(row.sequence, 2)
   assert.deepEqual((await read(h, h.anna)).messages.map(m => m.id), [row.id])
+})
+
+async function script(h, restart, changeAt) {
+  const answers = ['y', 'y', 'y', '3', 'y', 'n']
+  const lines = []
+  let next = h
+  await walkthrough(h, async () => {
+    if (changeAt === 'restart') await join(h, h.viewer)
+    next = await restart()
+    return next
+  }, async prompt => {
+    lines.push(prompt)
+    if (changeAt === 'choice' && prompt.includes('1つ選択')) await join(h, h.viewer)
+    if (changeAt === 'confirmation' && prompt.includes('試験用に記録')) await join(h, h.viewer)
+    return answers.shift()
+  }, line => lines.push(line))
+  return { lines: lines.join('\n'), receipts: await next.fresh(next.anna, 'receipts'), next }
+}
+
+trial('CLI: rejoining hides the old receipt; number 3 identifies the visible message, not its offset', async (h, restart) => {
+  await h.enter()
+  const old = await say(h, h.anna, 'Earlier', 'earlier')
+  const view = await select(h, h.anna, old)
+  await h.fresh(h.anna, 'confirm', { ticket: view.ticket })
+  await h.fresh(h.ann, 'withdraw', { memberId: (await h.status(h.ann)).memberId })
+  const { lines, receipts, next } = await script(h, restart)
+  const { messages } = await read(next, next.anna)
+  assert.deepEqual(messages.map(m => m.sequence), [2, 3, 4])
+  assert.doesNotMatch(lines, /Earlier|2 · Ann（自分）/)
+  assert.match(lines, /3 · Anna（自分）/)
+  assert.match(lines, /3 または 4/)
+  assert.match(lines, /自分の発言 3 のみ「@Tobkiri タイトル/)
+  assert.equal(receipts.length, 1)
+  assert.equal(receipts[0].state, 'not-sent')
+  assert.deepEqual(receipts[0].messageIds, [messages.find(m => m.sequence === 3).id])
+})
+
+for (const at of ['choice', 'confirmation']) {
+  trial('CLI: roster change at ' + at + ' does not silently switch to the new revision', async (h, restart) => {
+    const { lines, receipts } = await script(h, restart, at)
+    assert.match(lines, /記録を中止/)
+    assert.deepEqual(receipts, [])
+  })
+}
+
+trial('CLI: a recorded ticket is unsent history, not a confirmation for a later roster', async (h, restart) => {
+  const { lines, receipts } = await script(h, restart, 'restart')
+  assert.equal(receipts.length, 1)
+  assert.equal(receipts[0].state, 'not-sent')
+  assert.match(lines, /再起動後：相談票 1 件。現行版 0 件、旧版 1 件。すべて未送信。/)
 })
