@@ -82,8 +82,14 @@
       }
       function install(ctx) {
         const rpc = ctx.remote[namespace], resets = new Set();
+        // connection/reset signals establishment, not loss. Observe the public
+        // generation as well; keep only its monotone id, never the Host facts.
+        const connection = ctx.connection.generation;
+        const currentId = () => connection.getSnapshot()?.id;
+        const subscribe = notify => connection.subscribe(notify);
+        const useConnectionId = () => React.useSyncExternalStore(subscribe, currentId);
         ctx.on('connection/reset', () => { for (const invalidate of resets) invalidate(); });
-        function Page({ sessionId, locked }) {
+        function Page({ sessionId, locked, connectionId }) {
           const [state, show] = React.useState({});
           const revision = React.useRef(0), panel = React.useRef(null);
           React.useLayoutEffect(() => {
@@ -110,8 +116,9 @@
           }, [state.until, invalidate]);
 
           async function read(target) {
-            if (locked || !binding || state.busy) return;
+            if (locked || !binding || state.busy || currentId() !== connectionId) return;
             const gen = ++revision.current;
+            const current = () => gen === revision.current && currentId() === connectionId;
             const roster = target && state.roster;
             const previous = state.report;
             const until = roster ? state.until : Date.now() + 120000;
@@ -122,7 +129,7 @@
               const last = binding.eventSource.getSnapshot().entries.findLast(e => e.type === 'event')?.event.seq;
               if (!seq(last) || (roster && roster.last !== last)) throw Error();
               const reply = await rpc.read(sessionId, last, target);
-              if (gen !== revision.current) return;
+              if (!current()) return;
               const r = reply.value;
               if (!reply.ok || !valid(r) || r.last !== last || Date.now() >= until
                 || binding !== ctx.sessions.binding(sessionId)) throw Error();
@@ -133,7 +140,7 @@
                 show({ report: r, roster, target, until, changed });
               } else throw Error();
             } catch {
-              if (gen === revision.current) show({ stale: true });
+              if (current()) show({ stale: true });
             }
           }
           const { roster, target, busy, report } = state;
@@ -165,7 +172,7 @@
             report && h(Difference, { r: report, changed: state.changed }),
             h('button', { type: 'button', disabled, autoFocus: true, onClick: () => read(null) },
               roster ? '候補一覧を更新' : '候補一覧を読む'),
-            h('small', null, '正常に登録された対応IDのみ。閉じた時・会話更新時・2分後に表示を破棄。Esc で戻る。'));
+            h('small', null, '正常に登録された対応IDのみ。閉じた時・会話更新時・接続変更時・2分後に表示を破棄。Esc で戻る。'));
         }
         function useAllowed(props) {
           const child = props.useSession(s => s.subagent !== null);
@@ -173,14 +180,20 @@
           return !child && !listed;
         }
         function Open(props) {
+          const connectionId = useConnectionId();
           return !useAllowed(props) ? null : h('button', {
             type: 'button', role: 'menuitem', 'data-model-menu-pane': pkg,
             style: { padding: '8px 10px', textAlign: 'start', width: '100%', color: 'inherit', cursor: 'pointer' },
-            disabled: props.locked, onClick: () => props.openPane({ key: pkg, title }),
+            disabled: props.locked || !seq(connectionId), onClick: () => props.openPane({ key: pkg, title }),
           }, title + '　›');
         }
         function Pane(props) {
-          return !useAllowed(props) ? null : h(Page, { key: props.sessionId, sessionId: props.sessionId, locked: props.locked });
+          const connectionId = useConnectionId();
+          if (!useAllowed(props)) return null;
+          if (!seq(connectionId)) return h('p', { role: 'status' }, '接続がありません。再接続後に候補を読み直してください。');
+          // A replacement may skip an offline render. Never reuse the old roster.
+          return h(Page, { key: JSON.stringify([props.sessionId, connectionId]), connectionId,
+            sessionId: props.sessionId, locked: props.locked });
         }
         ctx.remoteAccess.whenAccess(namespace + '/read', function* () {
           const a = 'conversation.input.model.options', b = 'conversation.input.model.pane';
@@ -191,7 +204,7 @@
       return { inject: ['remote'], async apply(ctx) {
         if (!ctx.remote.$host.isLoopback) return;
         await ctx.remote.$mount(wire);
-        ctx.inject(['remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sessions'], install);
+        ctx.inject(['remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sessions', 'connection'], install);
       } };
     },
   });
