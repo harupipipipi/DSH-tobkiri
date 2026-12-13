@@ -56,6 +56,67 @@ test('first observed crossings persist across selected turns, not the gap or a p
   assert.deepEqual(later.marks, { seconds: null, models: null, tools: null });
 });
 
+test('only the first assembled message per step contributes counts, usage and model crossings', () => {
+  const t = log();
+  const usage = { inputTokens: 3, outputTokens: 4, totalTokens: 7 };
+  t.begin(1, 1000);
+  t.add('assistant/message', 1100, { ...place, usage }, append);
+  t.add('assistant/message', 1150, { ...place, usage }, append);
+  const single = inspect(t.events);
+  const [row] = single.rows;
+  assert.deepEqual([row.messages, row.samples, row.tokens, single.marks.models], [1, 1, 7, null]);
+  assert(!contract.valid({ ...single, rows: [{ ...row, messages: 2 }], marks: { ...single.marks, models: row.last } }));
+  t.add('step/end', 1200, place);
+  const second = { turn: 1, step: 2 };
+  t.add('step/start', 1300, second);
+  const at = t.add('assistant/message', 1400, { ...second, usage }, append);
+  t.add('step/end', 1500, second);
+  t.add('turn/end', 1600, { turn: 1, reason: { kind: 'completed' } });
+  const { rows: [both], marks } = inspect(t.events);
+  assert.deepEqual([both.messages, both.samples, both.tokens, marks.models], [2, 2, 14, at]);
+});
+
+test('a duplicate cannot fill missing usage or overwrite the original interruption marker', () => {
+  const t = log();
+  t.begin(1, 1000);
+  t.add('assistant/message', 1100, place, append);
+  t.add('assistant/message', 1150, { ...place, interrupted: true, get usage() { throw Error('duplicate'); } }, append);
+  t.end(1, 1200);
+  const [row] = inspect(t.events).rows;
+  assert.deepEqual([row.messages, row.samples, row.tokens, row.cut], [1, 0, 0, 0]);
+});
+
+test('a clock reversal between turns cannot add overlapping time or move the cutoff back', () => {
+  const t = log();
+  const read = () => scan(t.events, 20, t.events.at(-1).seq, t.events.at(-1).seq, { ...limits, seconds: 4 });
+  t.begin(1, 1000); t.end(1, 3000);
+  t.begin(2, 2000); t.end(2, 4000);
+  assert.deepEqual(read().rows.map(r => r.elapsed), [2000, null]);
+  assert.equal(read().marks.seconds, null);
+  t.add('session/title', 6000, {});
+  t.begin(3, 5000); t.end(3, 5500);
+  t.begin(4, 5500); t.end(4, 6000);
+  t.begin(5, 6000); const last = t.end(5, 8000);
+  assert.deepEqual(read().rows.map(r => r.elapsed), [2000, null, null, null, 2000]);
+  assert.equal(read().marks.seconds, last);
+  // A separately selected interval must not look outside its own boundaries.
+  assert.equal(inspect(t.events.slice(4, 8)).rows[0].elapsed, 2000);
+});
+
+test('attempts can carry a first delta and max-token messages can have no text', () => {
+  const t = log();
+  t.begin(1, 1000);
+  const stream = [{ type: 'text-chunks', time0: 1040, index: 0, dt: [], texts: ['SYNTHETIC'] }];
+  t.add('assistant/attempt', 1200, { ...place, stream });
+  t.add('assistant/message', 1600, { ...place, message: { content: [] }, stream: [] }, append);
+  t.end(1, 1700, { kind: 'max-tokens' });
+  const report = inspect(t.events);
+  assert.equal(contract.modelSummary(report.rows), 'メッセージ記録 1（うち中断 0）· メッセージを残さず終えた試行 1');
+  assert(!JSON.stringify(report).includes('SYNTHETIC'));
+  stream.length = 0;
+  assert.deepEqual(inspect(t.events), report);
+});
+
 test('do not inspect message/stream/tool bodies, identifiers, error text or replacement records', () => {
   const t = full();
   let touched = false;

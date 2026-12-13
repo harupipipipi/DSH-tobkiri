@@ -38,7 +38,8 @@ export function scan(events, first, last, cursor, limits) {
   const rows = [], pending = new Set();
   const marks = { seconds: null, models: null, tools: null };
   let duration = 0, models = 0, tools = 0;
-  let row, step, started, previousTime, clockValid;
+  let row, step, hasMessage, started, clockValid;
+  let latestTime = 0;
   for (const [index, event] of events.entries()) {
     const { type, seq: at, time } = event;
     check(at === first + index);
@@ -48,13 +49,16 @@ export function scan(events, first, last, cursor, limits) {
       check(!row && seq(turn) && turn > 0 && (!rows.length || turn === rows.at(-1).turn + 1));
       row = start(turn, at);
       rows.push(row);
-      started = previousTime = time;
-      clockValid = seq(time);
+      started = time;
+      clockValid = true;
     }
+    // Keep the high-water mark across turn boundaries and intervening events.
+    // A reversed clock cannot make the same time eligible for a second sum.
+    const ordered = seq(time) && time >= latestTime;
+    if (ordered) latestTime = time;
     if (row) {
       row.last = at;
-      clockValid = clockValid && seq(time) && time >= previousTime;
-      previousTime = time;
+      clockValid = clockValid && ordered;
     }
     if (type === 'turn/end') {
       check(row && !step && event.data.turn === row.turn);
@@ -86,6 +90,7 @@ export function scan(events, first, last, cursor, limits) {
     if (type === 'step/start') {
       check(!step && event.data.step === row.steps + 1);
       step = ++row.steps;
+      hasMessage = false;
       continue;
     }
     check(step && event.data.step === step);
@@ -100,6 +105,10 @@ export function scan(events, first, last, cursor, limits) {
       case 'assistant/message': {
         if (type === 'assistant/attempt') row.attempts++;
         else {
+          // Like session-stats, settle the assembled message only once per step.
+          // A duplicate must not add usage, claim a missing sample or mark a crossing.
+          if (hasMessage) break;
+          hasMessage = true;
           row.messages++;
           if (event.data.interrupted === true) row.cut++;
           const total = knownTotal(event.data.usage);

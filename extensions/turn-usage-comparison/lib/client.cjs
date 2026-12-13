@@ -16,6 +16,8 @@
     'retryWait', 'retryEdge', 'tools', 'linked', 'skipped', 'uncertain', 'missing', 'noStart', 'peak', 'tokens', 'samples'];
   const member = (obj, key) => typeof key === 'string' && Object.hasOwn(obj, key);
   const sum = (rows, key) => rows.reduce((n, r) => n + (r[key] ?? 0), 0);
+  const modelSummary = rows => 'メッセージ記録 ' + sum(rows, 'messages') + '（うち中断 ' + sum(rows, 'cut')
+    + '）· メッセージを残さず終えた試行 ' + sum(rows, 'attempts');
   function valid(v) {
     if (['unknown', 'limit'].includes(v?.kind)) return exact(v, ['kind']);
     if (!exact(v, ['kind', 'rows', 'marks', 'limits']) || v.kind !== 'ready' || !thresholds(v.limits)
@@ -27,7 +29,7 @@
       && member(reasons, r.reason) && (r.reason !== 'open' || i === rows.length - 1)
       && (r.reason === 'aborted' ? member(causes, r.cancel) : r.cancel === null)
       && (r.elapsed === null || (seq(r.elapsed) && !['interrupted', 'open', 'other'].includes(r.reason)))
-      && r.closed <= r.steps && (r.reason === 'open' || r.closed === r.steps)
+      && r.messages <= r.steps && r.closed <= r.steps && (r.reason === 'open' || r.closed === r.steps)
       && r.steps + r.closed + r.messages + r.attempts + r.tools + r.retryWait + r.retryEdge <= r.last - r.first
       && r.tools === r.linked + r.skipped + r.uncertain + r.missing && r.peak <= r.tools
       && r.cut <= r.messages && r.samples <= r.messages && (r.samples || r.tokens === 0))) return false;
@@ -79,7 +81,7 @@
     if (current) choices.push({ ...current, last: cursor });
     return { cursor, choices };
   }
-  if (typeof window === 'undefined') { module.exports = { wire, valid, thresholds, seq, session, maxEvents, maxTurns, available }; return; }
+  if (typeof window === 'undefined') { module.exports = { wire, valid, thresholds, seq, session, maxEvents, maxTurns, available, modelSummary }; return; }
 
   window.__ModuleLoader__.load({
     id: pkg,
@@ -106,7 +108,7 @@
           h('p', null, '経過：' + duration(measured ? n('elapsed') : null) + '（計測 ' + measured + '/' + rows.length + '）'),
           h('p', null, 'モデル確定記録 ' + models + ' 件 · ツール要求記録 ' + n('tools') + ' 件'),
           h('small', null, 'ステップ境界：開始 ' + n('steps') + ' / 終了 ' + n('closed')),
-          h('small', null, '応答記録 ' + n('messages') + '（途中まで ' + n('cut') + '）· 応答なしの試行 ' + n('attempts')),
+          h('small', null, modelSummary(rows)),
           h('small', null, '再試行：待機 ' + n('retryWait') + ' / 待機通過 ' + n('retryEdge') + '（実送信は不明）'),
           h('small', null, '要求の内訳：結果記録 ' + n('linked') + ' · 送出前取消 ' + n('skipped')
             + ' · 結果不明の補完 ' + n('uncertain') + ' · 結果記録なし ' + n('missing')),
@@ -122,6 +124,7 @@
           h('h3', null, 'ターン ' + rows[0].turn + '〜' + rows.at(-1).turn + ' · 観測分'),
           h('small', null, '失敗した試行や送出前に取り消された要求も記録に含みます。実行済み・課金済みの件数ではありません。'),
           h(Stats, { rows }),
+          h('small', null, 'メッセージ記録があっても本文が空の場合があります。記録がなくても途中の出力はあり得ます。'),
           h('h3', null, '目安への初回到達記録'),
           dims.filter(k => limits[k]).map(k => {
             const at = marks[k], row = rows.find(t => t.first <= at && t.last >= at);
