@@ -49,7 +49,7 @@ function readStream(records, start, earliest, end) {
         else if (!first.size) mark('ブロック終了')
         break
       case 'usage':
-        if (usage !== undefined) return
+        // As in DSH's BlockAssembler, the latest report replaces earlier snapshots.
         usage = usageLabel(record.chunk.usage)
         break
       case 'finish': {
@@ -112,8 +112,9 @@ export function summarize(events, route) {
         const row = readStream(d.stream, entry.time, earliest, e.time)
         if (!row) return
         const normal = ['stop', 'tool-calls', 'max-tokens'].includes(row.finish?.kind)
-        if ((response && !d.interrupted && !normal) || (!response && normal)) return
+        if ((response && !d.interrupted && row.finish && !normal) || (!response && normal)) return
         if (response && d.interrupted) row.outcome = '中断'
+        else if (response && !row.finish) row.outcome = '応答記録あり・終端不明'
         attempts.push({ ...row, response, seq: e.seq })
         break
       }
@@ -158,7 +159,9 @@ export function summarize(events, route) {
       '、再試行上限 ' + (limit ?? '記録なし') + '。試行結果 ' + attempts.length + ' 件。',
     ...attempts.map((r, i) => 'A' + (i + 1) + '（seq ' + r.seq + '）' + r.outcome + '｜' +
       r.evidence + '｜' + r.usage),
+    ...(scheduled > started ? ['再試行 ' + scheduled + '：開始の記録なし。'] :
+      started === attempts.length ? ['再試行 ' + started + '：開始の記録あり、試行結果は不明です。'] : []),
     'ツール呼び出し記録：' + (call === undefined ? 'なし' : '+' + call + 'ms') + '。時刻はステップ開始から。',
-    'A は要求先の仮名。出力差分の中身・実送信先・受理・課金は未確認。設定変更・切替・再送はしません。',
+    'A は要求先の仮名。代替候補の設定・切替の有無、出力差分の中身・実送信先・受理・課金は未確認。設定変更・切替・再送はしません。',
   ].join('\n')
 }

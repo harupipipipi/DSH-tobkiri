@@ -57,6 +57,42 @@ test('scheduled, started, and committed results are distinct observations', () =
   assert.match(report(attempt(finish()), reserve(), start()), /予約 1、開始 1、.*試行結果 1 件/)
   assert.match(report(attempt(finish()), reserve({ mode: 'always', maxRetries: undefined })), /再試行上限 無制限/)
 })
+test('a retry notification is not a second result or evidence that a fallback ran', () => {
+  const waiting = report(attempt(finish()), reserve())
+  assert.match(waiting, /再試行 1：開始の記録なし/)
+  const pending = report(attempt(finish()), reserve(), start())
+  assert.match(pending, /再試行 1：開始の記録あり、試行結果は不明/)
+  for (const text of [waiting, pending]) {
+    assert.match(text, /試行結果 1 件/)
+    assert.doesNotMatch(text, /A2|切替済み|設定済み/)
+  }
+  const second = report(attempt(finish()), reserve(), start(), attempt(finish()),
+    reserve({ retry: 2 }), start({ retry: 2 }))
+  assert.match(second, /予約 2、開始 2、再試行上限 3。試行結果 2 件/)
+  assert.match(second, /再試行 2：開始の記録あり、試行結果は不明/)
+  assert.doesNotMatch(second, /A3/)
+  assert.doesNotMatch(report(attempt(finish()), reserve(), start(), ok()), /試行結果は不明|開始の記録なし/)
+})
+test('missing provider finish on a committed response does not erase the earlier 429 or claim a stop', () => {
+  const events = history(attempt(finish()), reserve(), start(), message({ type: 'text-chunks', time0: 101 }))
+  events.at(-1).data.reason.kind = 'completed'
+  const text = summarize(events, route)
+  assert.match(text, /ターン 2（完了）/)
+  assert.match(text, /試行結果 2 件/)
+  assert.match(text, /A1（seq 13）429 \/ RATE_LIMIT/)
+  assert.match(text, /A2（seq 16）応答記録あり・終端不明｜本文差分/)
+  assert.doesNotMatch(text, /A2（seq 16）完了|試行結果は不明/)
+  assert.equal(report(attempt(finish()), reserve(), start(), message(finish())), undefined)
+})
+test('successive usage snapshots are not added and an invalid latest total is not replaced by an earlier one', () => {
+  const usage = (inputTokens, totalTokens) => chunk('usage', {
+    usage: { inputTokens, outputTokens: 0, totalTokens },
+  })
+  const result = latest => report(attempt(usage(1, 1), latest, finish()), reserve(), start(), ok())
+  assert.match(result(usage(2, 2)), /A1（seq 13）429 \/ RATE_LIMIT.*報告 2 入力 \/ 0 出力/)
+  assert.match(result(usage(0, 0)), /報告 0 入力 \/ 0 出力/)
+  assert.match(result(usage(2, 1)), /A1（seq 13）429 \/ RATE_LIMIT.*利用量不明/)
+})
 test('neither a status alone nor a failure code nor error text qualifies', () => {
   for (const reason of [{ status: 429, code: 'OTHER' }, { code: 'RATE_LIMIT' },
     { code: 'SERVER', status: 503, message: '429 RATE_LIMIT opaque' }]) {
