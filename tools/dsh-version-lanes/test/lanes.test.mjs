@@ -319,3 +319,39 @@ test('two simultaneous confirmations cannot publish a second copy of the same re
   assert.equal(call(['current', first]).reviewId, id);
   assert.equal(readdirSync(join(root, 'homes')).length, 1);
 });
+
+test('a full shared history refuses review before issuing an unusable confirmation', t => {
+  const { call, root, ledger } = store(t);
+  const data = JSON.parse(ledger()).data;
+  data.bundles = [v1, v2].map(v => artifact(fixture(v)));
+  // Inventory fixtures only: do not create, activate or delete a selected home.
+  for (const count of [62, 63, 64, 65]) {
+    data.selections = Array.from({ length: count }, (_, i) => {
+      const { manifest, pin } = data.bundles[i % 2];
+      return {
+        profile: i < 2 ? second : first, revision: i < 2 ? i + 1 : i - 1,
+        generation: 'run-00000000-0000-4000-8000-' + String(i).padStart(12, '0'),
+        pin, runtime: DSH, reviewId: digest([i, pin]), components: {},
+        requirement_resolution: resolveRequirements(manifest),
+        permissionDelta: { added: [], removed: [] }, preflight: { entries: 1, target: 'ui-theme', skipped: 0 },
+      };
+    });
+    writeFileSync(join(root, 'ledger.json'), JSON.stringify({ data, sha256: digest(data) }));
+    const before = ledger();
+    for (const profile of [first, second]) {
+      const reply = call(['review', profile, v1], '', count >= 64 ? 2 : 0);
+      if (count <= 63) {
+        assert.equal(reply.status, 'review-required');
+        assert.match(reply.reviewId, /^[a-f0-9]{64}$/);
+        if (count === 63) assert.match(reply.warning, /旧版の再選択/);
+        else assert.equal(reply.warning, undefined);
+      } else if (count === 64) {
+        assert.equal(reply.status, 'refused');
+        assert.equal(reply.code, 'store-full');
+        assert.equal(reply.reviewId, null);
+        assert.match(reply.message, /旧版への復旧/);
+      } else assert.equal(reply.code, 'changed-ledger');
+    }
+    assert.deepEqual(ledger(), before);
+  }
+});

@@ -11,6 +11,7 @@ const HOMES = join(ROOT, 'homes');
 const BUSY = join(ROOT, 'busy');
 const generation = /^run-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const profileNames = ['primary', 'preview'];
+const MAX_SELECTIONS = 64;
 const sha256Pattern = /^[a-f0-9]{64}$/;
 
 function read() {
@@ -19,7 +20,7 @@ function read() {
   const raw = owned(LEDGER, 2 ** 20);
   const { data, sha256 } = JSON.parse(raw);
   check(data.format === 1 && sha256 === digest(data) && Array.isArray(data.bundles) &&
-    Array.isArray(data.selections) && data.bundles.length <= 24 && data.selections.length <= 64, 'changed-ledger');
+    Array.isArray(data.selections) && data.bundles.length <= 24 && data.selections.length <= MAX_SELECTIONS, 'changed-ledger');
   const versions = new Map();
   for (const bundle of data.bundles) {
     check(isDeepStrictEqual(artifact({ manifest: bundle.manifest, patch: bundle.patch }), bundle) &&
@@ -89,6 +90,9 @@ function review(runtime, state, profile, bundle) {
     nextRevision: (previous?.revision ?? 0) + 1,
   };
   const ready = requirement_resolution.every(r => r.selected !== null);
+  if (ready && state.data.selections.length === MAX_SELECTIONS - 1) {
+    plan.warning = 'この選択で全 Profile 共有の最後の1枠を使います。以降は旧版の再選択もできません。';
+  }
   return { ...plan, status: ready ? 'review-required' : 'unresolved',
     reviewId: ready ? digest({ ledger: state.sha256, plan }) : null };
 }
@@ -139,7 +143,12 @@ export async function run(args, readInput) {
   }
   if (command === 'review') {
     const state = read();
-    return review(runtime, state, profile, candidate(state.data, version));
+    const bundle = candidate(state.data, version);
+    if (state.data.selections.length >= MAX_SELECTIONS) {
+      return { status: 'refused', code: 'store-full', profile, version, reviewId: null,
+        message: '全 Profile 共有の選択履歴が上限です。この保管庫では旧版への復旧を含め、版を選び直せません。' };
+    }
+    return review(runtime, state, profile, bundle);
   }
   return exclusive(() => {
     const state = read();
@@ -152,7 +161,7 @@ export async function run(args, readInput) {
       save(state.data);
       return { status: 'cancelled', profile, version };
     }
-    check(state.data.selections.length < 64, 'store-full');
+    check(state.data.selections.length < MAX_SELECTIONS, 'store-full');
     const generation = 'run-' + randomUUID();
     const home = join(HOMES, generation);
     mkdirSync(home, { mode: 0o700 });

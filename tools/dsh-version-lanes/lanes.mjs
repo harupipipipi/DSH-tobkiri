@@ -16,7 +16,7 @@ try {
     }
     return Buffer.concat(chunks);
   });
-  if (result.status === 'unresolved') process.exitCode = 2;
+  if (result.status === 'unresolved' || result.status === 'refused') process.exitCode = 2;
   console.log(JSON.stringify({ ...result, activated: false }, null, 2));
 } catch (error) {
   const code = Refusal && error instanceof Refusal ? error.message : 'verification-failed';
