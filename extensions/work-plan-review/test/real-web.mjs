@@ -199,9 +199,14 @@ async function check() {
     const submit = pane().getByRole('button', { name: '最新版と照合して表示' });
     if (outcome === 'progress' || outcome === 'drift') {
       assert(await submit.isDisabled());
+      await pane().getByLabel('現行の成果物の版').fill('SYNTHETIC_v2');
+      await pane().getByLabel('確認結果が対象にした版').fill('SYNTHETIC_v1');
       await pane().getByLabel('確認した根拠', { exact: false }).fill('SYNTHETIC_PROOF');
-      if (outcome === 'drift') await pane().getByLabel('修正案').fill('SYNTHETIC_FIX');
+      assert(await pane().getByRole('checkbox').isDisabled());
+      assert.equal(await pane().getByLabel('修正案').count(), 0);
+      await pane().getByLabel('確認結果が対象にした版').fill('SYNTHETIC_v2');
       await pane().getByRole('checkbox').check();
+      if (outcome === 'drift') await pane().getByLabel('修正案').fill('SYNTHETIC_FIX');
     }
     assert(await submit.isEnabled());
     await submit.click();
@@ -245,6 +250,8 @@ async function check() {
   await advance(3);
   s = await read();
   assert(s.includes('一時停止') && s.includes('Goal v3'));
+  await pane().getByLabel('対象', { exact: true }).selectOption('0');
+  await pane().locator('option[value=drift][disabled]').waitFor({ state: 'attached' });
   console.log('PASS Goal.pause removed the old result without resuming');
   await judge('insufficient', 0);
   await read();

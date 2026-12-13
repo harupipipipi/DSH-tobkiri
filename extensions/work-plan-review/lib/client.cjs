@@ -9,7 +9,8 @@
   const status = { pending: '未着手', in_progress: '進行中', completed: '完了の記録' };
   const member = (choices, key) => typeof key === 'string' && Object.hasOwn(choices, key);
   const phase = { active: '有効', paused: '一時停止', blocked: '保留', complete: '完了の記録' };
-  const labels = { progress: '順調', insufficient: '根拠不足', waiting: '入力待ち', drift: '逸脱' };
+  const labels = { progress: '順調', insufficient: '根拠不足', waiting: '入力待ち',
+    accepted: '受理のみ（結果待ち）', partial: '一部失敗（全体は未判定）', drift: '逸脱' };
   function valid(v) {
     if (v?.kind === 'unknown') return exact(v, ['kind']);
     if (!exact(v, ['kind', 'last', 'goal', 'todos', 'team', 'pending', 'schedules', 'seal'])
@@ -55,24 +56,43 @@
         r.team.tasks.some(d => d.id === id && d.status === 'completed')) }));
     return items;
   }
-  // This is a human observation. A check mark, an assignment or a running
-  // schedule is not evidence of progress. No automatic or default verdict.
+  const decisive = outcome => outcome === 'progress' || outcome === 'drift';
+  function blocked(r, item) {
+    const p = r.pending;
+    if (p.approval || p.question || p.other) return '入力待ちのため、順調・逸脱は判定しません。';
+    if (r.goal && r.goal.phase !== 'active') return 'Goal が有効でないため、順調・逸脱は判定しません。';
+    return item?.active ? '' : '進行中の対象でのみ、順調・逸脱を選べます。';
+  }
+  // Local confirmation of a human comparison, never a Host-side proof.
+  // Replacing either version, the subject or the evidence invalidates it.
+  const version = v => typeof v === 'string' && /^[\p{L}\p{N}][\p{L}\p{N}._:+-]{0,95}$/u.test(v);
+  function comparison(r, f) {
+    if (!version(f.currentVersion) || f.currentVersion !== f.evidenceVersion || !plain(f.evidence, 200)) return null;
+    return JSON.stringify([r.seal, r.last, r.goal?.id, r.goal?.revision,
+      f.target, f.outcome, f.observation, f.currentVersion, f.evidence]);
+  }
   function review(r, form) {
     if (r.kind !== 'ready' || (!r.goal && !r.todos.length)) return 'Goal または Todo が必要です。';
     const item = targets(r)[form.target];
     if (!seq(form.target) || !item || !member(labels, form.outcome)) return '対象と所見を選択してください。';
     const p = r.pending;
-    if (form.outcome === 'progress' && (p.approval || p.question || p.other || !item.active
-      || (r.goal && r.goal.phase !== 'active'))) return '状態と矛盾するため、順調とは記録できません。';
+    const reason = blocked(r, item);
+    if (decisive(form.outcome) && reason) return reason;
     if (form.outcome === 'waiting' && !p.approval && !p.question) return 'この会話で承認・質問待ちを確認できません。';
     if (!plain(form.observation, 500)) return '判断理由を入力してください。';
-    if (['progress', 'drift'].includes(form.outcome) && (!plain(form.evidence, 200) || !form.checked)) {
-      return '自分で確かめた根拠と確認が必要です。';
+    if (decisive(form.outcome)) {
+      if (!version(form.currentVersion) || !version(form.evidenceVersion)) return '両方の版を記入してください。';
+      if (form.currentVersion !== form.evidenceVersion) return '版が異なります。現行版の根拠がなければ「根拠不足」を選んでください。';
+      const key = comparison(r, form);
+      if (!key || key !== form.confirmed) return 'この版の完了結果を自分で確かめてください。';
+    } else if (form.evidence || form.currentVersion || form.evidenceVersion || form.confirmed) {
+      return '対象と所見を選び直してください。';
     }
+    if (form.outcome !== 'drift' && form.correction) return '修正案は逸脱時だけ表示できます。';
     if (form.outcome === 'drift' && !plain(form.correction, 300)) return '修正案を記入してください。';
     return '';
   }
-  if (typeof window === 'undefined') { module.exports = { wire, seq, session, valid, targets, review }; return; }
+  if (typeof window === 'undefined') { module.exports = { wire, seq, session, valid, targets, review, comparison }; return; }
 
   window.__ModuleLoader__.load({
     id: pkg,
@@ -87,7 +107,7 @@
         '.tk-plan button:disabled{opacity:.55;cursor:default}.tk-plan :focus-visible{outline:2px solid Highlight}',
         '.tk-plan :is(article,fieldset){margin:14px 0;border:0;padding:0;border-top:1px solid GrayText;min-width:0}',
         '.tk-plan label{display:block;margin:10px 0}.tk-plan input[type=checkbox]{margin-right:6px}',
-        '.tk-plan :is(textarea,select){font:inherit;display:block;box-sizing:border-box;width:100%;padding:6px;border:1px solid GrayText;border-radius:6px;background:Canvas;color:CanvasText}',
+        '.tk-plan :is(textarea,select,input[type=text]){font:inherit;display:block;box-sizing:border-box;width:100%;padding:6px;border:1px solid GrayText;border-radius:6px;background:Canvas;color:CanvasText}',
         '.tk-plan bdi{white-space:pre-wrap}.tk-plan legend{font-weight:650;padding:4px 6px}',
       ].join('\n');
       function Plan({ r }) {
@@ -114,27 +134,43 @@
           h('small', null, '照合時点の数です。各依頼と作業の対応、予定の内容・実行状況や成功は不明です。'));
       }
       function Review({ r, busy, confirm }) {
-        const [f, edit] = React.useState({ target: '', outcome: '', observation: '', evidence: '', correction: '', checked: false });
-        const option = (value, text) => h('option', { key: value, value }, text);
+        const blank = { target: '', outcome: '', observation: '', evidence: '', currentVersion: '',
+          evidenceVersion: '', correction: '', confirmed: null };
+        const [f, edit] = React.useState(blank);
+        const option = (value, text, disabled = false) => h('option', { key: value, value, disabled }, text);
+        const change = (key, value) => edit({ ...f, confirmed: null, correction: '', [key]: value });
+        const edition = (key, label) => h('label', null, label, h('input', {
+          type: 'text', value: f[key], maxLength: 96, autoComplete: 'off', spellCheck: false,
+          onChange: e => change(key, e.target.value),
+        }));
         const field = (key, label, maxLength) => h('label', null, label, h('textarea', {
-          value: f[key], rows: 2, autoComplete: 'off', maxLength, onChange: e => edit({ ...f, [key]: e.target.value, checked: false }),
+          value: f[key], rows: 2, autoComplete: 'off', maxLength, onChange: e => key === 'correction'
+            ? edit({ ...f, correction: e.target.value }) : change(key, e.target.value),
         }));
         if (!r.goal && !r.todos.length) return h('p', null, 'Goal と Todo がどちらもないため、判定しません。');
-        const needEvidence = ['progress', 'drift'].includes(f.outcome);
+        const items = targets(r), reason = blocked(r, items[f.target]);
+        const needEvidence = decisive(f.outcome) && !reason;
+        const key = needEvidence && plain(f.observation, 500) && comparison(r, f);
+        const checked = !!key && f.confirmed === key;
         const problem = review(r, f);
         return h('fieldset', { disabled: busy }, h('legend', null, '自分で確認した所見'),
           h('small', null, '対象や所見を変えると入力を消去します。秘密や個人情報は入力しないでください。'),
           h('label', null, '対象', h('select', { 'aria-label': '対象', value: f.target, onChange: e =>
-            edit({ target: e.target.value === '' ? '' : Number(e.target.value), outcome: '', observation: '', evidence: '', correction: '', checked: false }) },
-            option('', '対象を選択'), targets(r).map((t, i) => option(i, t.ref + ' · ' + t.text.slice(0, 40))))),
-          h('label', null, '所見', h('select', { 'aria-label': '所見', value: f.outcome, onChange: e => edit({ ...f, outcome: e.target.value,
-            observation: '', evidence: '', correction: '', checked: false }) },
-            option('', '所見を選択'), Object.entries(labels).map(([k, label]) => option(k, label)))),
+            edit({ ...blank, target: e.target.value === '' ? '' : Number(e.target.value) }) },
+            option('', '対象を選択'), items.map((t, i) => option(i, t.ref + ' · ' + t.text.slice(0, 40))))),
+          h('label', null, '所見', h('select', { 'aria-label': '所見', value: f.outcome, onChange: e =>
+            edit({ ...blank, target: f.target, outcome: e.target.value }) },
+            option('', '所見を選択'), Object.entries(labels).map(([k, label]) => option(k, label, decisive(k) && !!reason)))),
+          reason && f.target !== '' && h('small', null, reason),
           field('observation', '判断理由・実際の状況', 500),
+          needEvidence && h('small', null, '自分で調べた2つの版を入力します。例：v2、コミットID。外部の記録は取得しません。'),
+          needEvidence && edition('currentVersion', '現行の成果物の版'),
+          needEvidence && edition('evidenceVersion', '確認結果が対象にした版'),
           needEvidence && field('evidence', '確認した根拠（試験名・版など）', 200),
-          f.outcome === 'drift' && field('correction', '修正案（送信しません）', 300),
-          needEvidence && h('label', null, h('input', { type: 'checkbox', checked: f.checked,
-            onChange: e => edit({ ...f, checked: e.target.checked }) }), 'この版の根拠を自分で確認しました'),
+          needEvidence && h('label', null, h('input', { type: 'checkbox', checked, disabled: !key,
+            onChange: e => edit({ ...f, correction: '', confirmed: e.target.checked ? key : null }) }),
+            '受理だけでなく、この版の完了結果を自分で確認しました'),
+          checked && f.outcome === 'drift' && field('correction', '修正案（送信しません）', 300),
           problem && h('small', null, problem),
           h('button', { type: 'button', disabled: !!problem || busy, onClick: () => confirm(f) }, '最新版と照合して表示'));
       }
@@ -144,6 +180,8 @@
           h('h3', null, '本人の所見：' + labels[f.outcome]),
           h('p', null, item.ref + ' · ', h('bdi', null, item.text)),
           h('p', null, '理由：', h('bdi', null, f.observation)),
+          f.currentVersion && h('p', null, '照合した版（本人入力）：', h('bdi', null, f.currentVersion)),
+          !decisive(f.outcome) && h('small', null, '結果は未判定です。修正依頼はありません。'),
           f.evidence && h('p', null, '根拠：', h('bdi', null, f.evidence)),
           f.correction && h('p', null, '修正案：', h('bdi', null, f.correction)),
           h('small', null, 'この版を再照合した時点の本人の判断です。独立評価や達成の証明ではありません。'));
