@@ -1,0 +1,17 @@
+{
+  "schema": "tobkiri.surface/1",
+  "renderer": "standard/1",
+  "id": "booklet-proof",
+  "source": {
+    "id": "example.proof",
+    "version": 1,
+    "target": "booklet",
+    "revision": 7
+  },
+  "parts": [
+    { "kind": "display", "title": "冊子の確認", "text": "確認する範囲を選びます。" },
+    { "kind": "status" },
+    { "kind": "choice", "operation": "example.range", "contract": "range/1" },
+    { "kind": "stop", "operation": "example.stop", "contract": "stop/1" }
+  ]
+}

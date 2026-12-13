@@ -1,0 +1,47 @@
+.tbs {
+  box-sizing: border-box; height: 100%; min-width: 0; overflow: auto;
+  padding: clamp(12px, 2vw, 22px); font-size: 14px; line-height: 1.55; overflow-wrap: anywhere;
+  --tbs-info: #255ac3; --tbs-warn: #8c5003; --tbs-danger: #bd242e; --tbs-ok: #14744b;
+}
+.tbs :is(header,fieldset,pre,legend,summary,h3,p) { margin: 0; padding: 0; border: 0; min-width: 0 }
+.tbs h3 { font-size: 19px; font-weight: 600; line-height: 1.4; margin-bottom: 3px }
+.tbs .tbs-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+.tbs > p { margin: 10px 0 15px }
+.tbs :is(p,small,legend,.tbs-meta) { opacity: .8; font-size: 13px }
+.tbs .tbs-card {
+  display: flex; flex-direction: column; gap: 13px; padding: 15px; margin-bottom: 14px;
+  border: 1px solid #8885; border-radius: 14px; background: #8881;
+}
+.tbs :is(button,select,textarea) {
+  box-sizing: border-box; max-width: 100%; padding: 6px 10px; border-radius: 8px; border: 1px solid #8886;
+  font: inherit; color: inherit; font-size: 13px; background: transparent;
+}
+.tbs select option { color: CanvasText; background: Canvas }
+.tbs button { cursor: pointer }
+.tbs button:enabled:hover { background: #8882 }
+.tbs button:disabled { cursor: default; opacity: .56 }
+.tbs button:is([aria-pressed="true"],.tbs-primary) { color: white; background: #245bbb; border-color: transparent }
+.tbs button:focus-visible,.tbs summary:focus-visible { outline: 2px solid var(--tbs-info); outline-offset: 2px }
+.tbs .tbs-status { padding: 12px; border-radius: 10px; background: #8881 }
+.tbs progress { flex: 1; min-width: 55px; height: 10px; accent-color: var(--tbs-info) }
+.tbs .tbs-status > * + * { margin-top: 6px }
+.tbs .tbs-note { display: inline-flex; align-items: center; gap: 8px; font-weight: 600 }
+.tbs [data-tone="info"] { color: var(--tbs-info) }
+.tbs [data-tone="warning"] { color: var(--tbs-warn) }
+.tbs [data-tone="danger"] { color: var(--tbs-danger) }
+.tbs [data-tone="success"] { color: var(--tbs-ok) }
+.tbs .tbs-dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor }
+@keyframes tbs-data-attention { 0%,100% { opacity: 1 } 50% { opacity: .42 } }
+@media (prefers-reduced-motion: no-preference) {
+  .tbs .tbs-dot[data-effect="pulse"] { animation: tbs-data-attention 2.8s ease-in-out infinite }
+}
+@media (prefers-color-scheme: dark) {
+  .tbs { --tbs-info: #9cbfff; --tbs-warn: #ffcc71; --tbs-danger: #ff9c9c; --tbs-ok: #8edcb5 }
+}
+.tbs .tbs-options { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px }
+.tbs .tbs-alert { padding: 9px; border-radius: 9px; background: #dd811720; opacity: 1 }
+.tbs .tbs-editor { padding-top: 10px; border-top: 1px solid #8884 }
+.tbs summary { cursor: pointer; list-style: disclosure-closed inside; font-size: 13px }
+.tbs details[open] > summary { list-style: disclosure-open inside; margin-bottom: 6px }
+.tbs :is(pre,textarea) { width: 100%; white-space: pre-wrap; font: 12px/1.55 ui-monospace, monospace }
+.tbs textarea { resize: vertical; margin-bottom: 6px }
