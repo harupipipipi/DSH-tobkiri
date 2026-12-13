@@ -229,3 +229,150 @@ test('caps input and returned occurrence count; oversized and broken records hav
   assert.deepEqual(await broken.sample(), unknown);
   assert.deepEqual(await sample(broken.ctx, sid, 0, -1), unknown);
 });
+
+test('a later orphan summary cannot make the previous complete cut look current', () => {
+  const e = fixture();
+  e.push({ type: 'compaction/summary', seq: 16, data: { compactionId: 'new' } });
+  assert.deepEqual(view(e), unknown);
+  assert.deepEqual(view(e, 16), unknown);
+});
+
+test('a prune from a different turn/step or with an unverified source is not a linked output', () => {
+  for (const mutate of [
+    e => { e[7].data.turn = 2; },
+    e => { e[7].data.step = 2; },
+    e => { delete e[7].data.turn; },
+    e => { delete e[4].sourceEventSeqs; },
+    e => { e[4].sourceEventSeqs = [0]; },
+    e => { delete e[6].data.shadowedRange; },
+  ]) {
+    const e = fixture();
+    mutate(e);
+    const report = view(e);
+    assert.deepEqual(report.pruned, []);
+    assert.equal(report.partial, true);
+  }
+});
+
+test('missing or impossible result and decision references are partial, never a clean unmatched scan', () => {
+  for (const mutate of [
+    e => { e[15].sourceEventSeqs = [777]; },
+    e => { e[15].sourceEventSeqs = [5]; },
+    e => { delete e[15].surfaceOp; },
+    e => { e[15].data.error = {}; },
+    e => { delete e[14].data.id; },
+  ]) {
+    const e = fixture();
+    mutate(e);
+    const report = view(e);
+    assert.equal(report.partial, true);
+    assert.ok(report.rows.some(r => r.later === null));
+  }
+});
+
+test('a malformed Gateway list is not zero forwarded approvals', async () => {
+  const f = host();
+  for (const row of [{ event: 'approval/request' }, { agentId: sid }, { event: 'approval/request', agentId: '' }]) {
+    f.forwarded = [row];
+    assert.equal((await f.sample()).pending, null);
+  }
+});
+
+test('session replacement with the same cursor and view or newly inherited history invalidates a read', async () => {
+  for (const mutate of [
+    f => { const other = { ...f.live }; f.ctx.sessions.get = () => other; },
+    f => { f.live.header.isSeeded = true; },
+    f => { f.live.inheritedEventCount++; },
+    f => { f.workspace.createdAt = 'new'; },
+    f => { f.workspace.getSessionHeaders = () => [{ id: sid, createdAt: 99 }]; },
+  ]) {
+    const f = host();
+    f.during = () => mutate(f);
+    assert.deepEqual(await f.sample(), unknown);
+  }
+});
+
+test('the Host must still have the same permission and cursor after reading forwarded counts', async () => {
+  for (const mutate of [f => { f.allowed = false; }, f => { f.live.seq++; }]) {
+    const f = host();
+    f.ctx.typertGateway.getPendingRemoteEvents = () => { mutate(f); return []; };
+    assert.deepEqual(await f.sample(), unknown);
+  }
+});
+
+test('wire validation rejects duplicate, out-of-order or impossible event assignments', async () => {
+  const report = await host().sample();
+  const [a, b] = report.rows;
+  for (const invalid of [
+    { rows: [a, a] }, { rows: [b, a] }, { rows: [a, { ...b, later: a.later }] },
+    { rows: [{ ...a, at: report.start }] }, { rows: [{ ...a, later: report.end }] },
+    { pruned: [...report.pruned, ...report.pruned] }, { count: report.start + 1 },
+    { first: 1, partial: false },
+  ]) assert.equal(contract.valid({ ...report, ...invalid }), false);
+});
+
+test('a missing turn or step on a tool call cannot become an intact pending reference', () => {
+  const e = fixture().slice(0, 14);
+  delete e[8].data.step;
+  assert.deepEqual(view(e), unknown);
+});
+
+test('a newer complete cut does not inherit the previous summary’s prunes or since-resolved items', () => {
+  const events = fixture();
+  const newer = { compactionId: 'later', turn: 2 };
+  events.push(
+    { seq: 16, type: 'compaction/start', data: newer },
+    { seq: 17, type: 'compaction/summary', data: {
+      ...newer, shadowedRange: { start: 5, end: 5 }, shadowedSeqs: [5],
+    } },
+    { seq: 18, type: 'user/message', data: {}, surfaceOp: replace(5, 5), sourceEventSeqs: [16, 17, 5] },
+    { seq: 19, type: 'compaction/end', data: newer },
+  );
+  const result = view(events);
+  assert.equal(result.kind, 'ready');
+  assert.deepEqual([result.start, result.summary, result.end], [16, 17, 19]);
+  assert.deepEqual(result.rows, []);
+  assert.deepEqual(result.pruned, []);
+  assert.equal(result.partial, false);
+  events[17].data.turn = 1;
+  assert.deepEqual(view(events), unknown);
+});
+
+test('unrelated new calls after the cut do not turn a complete scan into a partial scan', () => {
+  const events = fixture();
+  const earlier = view(events);
+  events.push(
+    { seq: 16, type: 'tool/call', data: { turn: 2, step: 1 } },
+    { seq: 17, type: 'tool/result', data: { turn: 2, step: 1 }, ...append, sourceEventSeqs: [16] },
+  );
+  assert.deepEqual(view(events), { ...earlier, last: 17 });
+});
+
+test('malformed metadata is unavailable even when called directly without the Host wrapper', () => {
+  for (const alter of [
+    e => { e[11].data = null; }, e => { e[13].data = undefined; },
+    e => { delete e[10]; }, e => { delete e[13].type; },
+    e => { e[10].data = { compactionId: 'broken' }; },
+  ]) {
+    const e = fixture();
+    alter(e);
+    assert.deepEqual(view(e), unknown);
+  }
+});
+
+test('ambiguous headers are refused and an oversized Gateway snapshot cannot imply zero pending', async () => {
+  for (const change of [
+    f => { f.workspace.getSessionHeaders = () => [{ id: sid }, { id: sid }]; },
+    f => { f.live.header.createdAt = 1; f.workspace.getSessionHeaders = () => [{ id: sid, createdAt: 2 }]; },
+    f => { f.live.header.origin = { kind: 'subagent' }; },
+    f => { f.workspace.getSessionHeaders = () => [{ id: sid, origin: { kind: 'side' } }]; },
+  ]) {
+    const f = host();
+    change(f);
+    assert.deepEqual(await f.sample(), unknown);
+    assert.equal(f.reads.length, 0);
+  }
+  const f = host();
+  f.forwarded = new Array(contract.maxEntries + 1).fill({ event: 'other', agentId: sid });
+  assert.equal((await f.sample()).pending, null);
+});

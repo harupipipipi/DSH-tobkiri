@@ -6,16 +6,40 @@
   const exact = (v, keys) => !!v && typeof v === 'object' && !Array.isArray(v)
     && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
   const empty = ['unknown', 'incomplete', 'failed', 'limit', 'absent', 'stale'];
+  // Distinct log events cannot occupy the same sequence. A repaired result
+  // from before the cut can also be the original of a pruned output.
+  function occurrences(report) {
+    const used = new Set([report.start, report.summary, report.summary + 1, report.end]);
+    const repaired = new Set();
+    let previous = -1;
+    for (const row of report.rows) {
+      if (!row || row.at <= previous || used.has(row.at) || used.has(row.later)) return false;
+      previous = row.at;
+      used.add(row.at);
+      if (row.later !== null) used.add(row.later);
+      if (row.kind === 'recovery') repaired.add(row.later);
+    }
+    for (const link of report.pruned) {
+      if (!link || used.has(link.marker) || used.has(link.replacement) ||
+          (used.has(link.source) && !repaired.delete(link.source))) return false;
+      used.add(link.source);
+      used.add(link.marker);
+      used.add(link.replacement);
+    }
+    return true;
+  }
   function valid(v) {
     if (empty.includes(v?.kind)) return exact(v, ['kind']);
     if (!exact(v, ['kind', 'version', 'first', 'last', 'start', 'summary', 'end', 'count',
       'partial', 'pending', 'rows', 'pruned'])) return false;
     return v.kind === 'ready' && v.version === 1 && typeof v.partial === 'boolean'
-      && (v.pending === null || seq(v.pending))
+      && (v.pending === null || (seq(v.pending) && v.pending <= maxEntries))
       && [v.first, v.last, v.start, v.summary, v.end, v.count].every(seq)
-      && v.count > 0 && v.count <= maxEntries && v.last - v.first < maxEntries
+      && v.count > 0 && v.count <= maxEntries && v.count <= v.start && v.last - v.first < maxEntries
+      && (v.first === 0 || v.partial)
       && v.first <= v.start && v.start < v.summary && v.summary + 1 < v.end && v.end <= v.last
       && Array.isArray(v.rows) && Array.isArray(v.pruned) && v.rows.length + v.pruned.length <= maxRows
+      && v.pruned.length <= v.count
       && v.rows.every(r => exact(r, ['kind', 'at', 'later']) && ['tool', 'recovery', 'approval'].includes(r.kind)
         && (r.kind !== 'recovery' || r.later !== null)
         && seq(r.at) && v.first <= r.at && r.at < v.end
@@ -24,7 +48,7 @@
       && v.pruned.every(p => exact(p, ['source', 'marker', 'replacement'])
         && [p.source, p.marker, p.replacement].every(seq) && p.source >= v.first
         && p.source < p.marker && p.marker + 1 === p.replacement && p.replacement < v.start)
-      && JSON.stringify(v).length <= 4096;
+      && occurrences(v) && JSON.stringify(v).length <= 4096;
   }
   function codec(name, check) {
     return { mode: 'strict', typeSymbol: pkg + '#' + name, create: () => ({ parse(value) {
@@ -79,7 +103,8 @@
               row.kind === 'recovery' ? '中断時の補完記録 #' + row.later + '。実行結果は不明です。'
                 : row.later === null ? item + '記録は未確認。現在の個別状態は不明です。'
                 : (row.later < r.end ? '圧縮中' : '圧縮後') + 'に' + item + '記録 #' + row.later);
-          }) : h('p', null, 'この範囲で該当する参照はありません。'),
+          }) : h('p', null, r.partial ? '照合できた項目はありません。未確認項目の有無は不明です。'
+            : 'この範囲で該当する参照はありません。'),
           h('h3', null, '要約に含まれた省略出力'),
           r.pruned.length ? r.pruned.map(p => h('p', { key: p.marker },
             '元の結果 #' + p.source + ' → 省略 #' + p.marker + ' → 置換 #' + p.replacement))
@@ -91,6 +116,16 @@
       function install(ctx) {
         const rpc = ctx.remote[namespace], resets = new Set();
         ctx.on('connection/reset', () => { for (const reset of resets) reset(); });
+        function windowOf(binding) {
+          const visible = binding.session.getSnapshot();
+          if (visible.openState !== 'open' || visible.removed || visible.subagent) throw Error();
+          // Only window boundaries leave the already-open Client binding.
+          const { entries } = binding.eventSource.getSnapshot();
+          const first = entries.find(e => e.type === 'event')?.event.seq;
+          const last = entries.findLast(e => e.type === 'event')?.event.seq;
+          if (!seq(first) || !seq(last) || first > last) throw Error();
+          return { first, last };
+        }
         function Page({ sessionId, signal }) {
           const [report, show] = React.useState(null);
           const [busy, setBusy] = React.useState(false);
@@ -98,13 +133,16 @@
           const active = React.useRef(false);
           const expires = React.useRef(0);
           const binding = ctx.sessions.binding(sessionId);
-          React.useEffect(() => {
+          React.useLayoutEffect(() => {
             function reset() {
               generation.current++;
               active.current = false;
               show(null);
               setBusy(false);
             }
+            // Replacing a binding under the same session ID must discard
+            // both a visible report and any in-flight read of the old one.
+            reset();
             resets.add(reset);
             const unsubscribe = binding?.eventSource.subscribe(() => {
               generation.current++;
@@ -113,7 +151,7 @@
               show(value => value ? { kind: 'stale' } : null);
             });
             return () => { generation.current++; resets.delete(reset); unsubscribe?.(); };
-          }, [binding]);
+          }, [binding, signal]);
           React.useEffect(() => {
             if (!report || report.kind === 'stale') return;
             const timer = setTimeout(() => show({ kind: 'stale' }), Math.max(0, expires.current - Date.now()));
@@ -128,16 +166,13 @@
             show(null);
             setBusy(true);
             try {
-              const visible = binding.session.getSnapshot();
-              if (visible.openState !== 'open' || visible.removed || visible.subagent) throw Error();
-              // Only window boundaries leave the already-open Client binding.
-              // No loading, retaining, copying or scanning any message content.
-              const { entries } = binding.eventSource.getSnapshot();
-              const first = entries.find(e => e.type === 'event')?.event.seq;
-              const last = entries.findLast(e => e.type === 'event')?.event.seq;
-              if (!seq(first) || !seq(last)) throw Error();
+              const { first, last } = windowOf(binding);
               const reply = await rpc.read(sessionId, first, last);
-              if (!reply.ok || !valid(reply.value) || binding !== ctx.sessions.binding(sessionId)) throw Error();
+              if (signal.aborted || epoch !== generation.current) return;
+              if (binding !== ctx.sessions.binding(sessionId)) throw Error();
+              const now = windowOf(binding);
+              if (!reply.ok || !valid(reply.value) || now.first !== first || now.last !== last ||
+                  (reply.value.kind === 'ready' && (reply.value.first !== first || reply.value.last !== last))) throw Error();
               if (!signal.aborted && epoch === generation.current) {
                 show(Date.now() >= expires.current ? { kind: 'stale' } : reply.value);
               }
