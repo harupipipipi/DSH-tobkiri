@@ -1,0 +1,25 @@
+.twr-panel { height:100%; overflow:auto; font:inherit; line-height:1.65; color:inherit }
+.twr-panel > div { max-width:720px; margin:auto; padding:clamp(16px,4vw,40px) }
+.twr-panel h1 { font-size:1.55em; margin:0 }
+.twr-panel :is(h2,h3) { margin:0; font-size:1.06em }
+.twr-panel fieldset { min-width:0; margin:1.2em 0 .55em; border:1px solid color-mix(in srgb,currentColor 20%,transparent); border-radius:12px; padding:.65em }
+.twr-panel fieldset > div { max-height:15em; overflow:auto }
+.twr-panel label { display:flex; align-items:center; gap:.65em; padding:.55em .4em; cursor:pointer }
+.twr-panel input { flex:none; width:1.15em; height:1.15em; accent-color:#137765 }
+.twr-panel code { font-size:.9em; overflow-wrap:anywhere }
+.twr-panel small { display:block; opacity:.82 }
+.twr-panel :is(nav,header) { display:flex; flex-wrap:wrap; align-items:center; gap:.6em }
+.twr-panel nav { margin:1.2em 0 1.65em }
+.twr-panel button { border:1px solid color-mix(in srgb,currentColor 21%,transparent); background:none; color:inherit; border-radius:9px; padding:.6em 1em; font:inherit; cursor:pointer }
+.twr-panel button:first-child { background:#106859; color:white }
+.twr-panel button:disabled { cursor:default; opacity:.55 }
+.twr-panel :is(button,input):focus-visible { outline:2px solid currentColor; outline-offset:2px }
+.twr-panel ol { list-style:none; padding:0 }
+.twr-panel li { border-radius:12px; margin:1em 0; padding:1em; border:1px solid color-mix(in srgb,currentColor 21%,transparent) }
+.twr-panel header { justify-content:space-between; margin-bottom:.4em }
+.twr-panel strong { padding:.2em .55em; background:color-mix(in srgb,currentColor 8%,transparent); border-radius:6px }
+.twr-panel [data-state=completed] strong { background:color-mix(in srgb,#15ad82 22%,transparent) }
+.twr-panel dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:.35em 1em; margin:.8em 0 0 }
+.twr-panel dt { opacity:.82 }
+.twr-panel dd { margin:0 }
+.twr-panel .twr-warning { padding:.65em .85em; border-inline-start:3px solid #be812e; background:color-mix(in srgb,#d68c23 12%,transparent) }
