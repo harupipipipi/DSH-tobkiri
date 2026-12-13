@@ -1,0 +1,16 @@
+{
+  "name": "dsh-tobkiri-external-speech-adapters",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Explicit Host-bound recognition and synthesis adapters for DSH. No built-in transport.",
+  "license": "MIT",
+  "type": "module",
+  "exports": "./index.js",
+  "engines": { "node": ">=22.19.0", "dsh": "0.3.0-rc.1" },
+  "scripts": { "test": "node --test test/*.test.mjs" },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-experimental-speech-to-text": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-text-to-speech": "0.3.0-rc.1"
+  }
+}
