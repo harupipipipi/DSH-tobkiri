@@ -275,3 +275,82 @@ test('registered status is opt-in, scoped to one live binding, observable and re
   assert.equal(bound.getSnapshot(), null)
   last.dispose()
 })
+
+function localCheck() {
+  const binding = { sessionId: 'one' }
+  let active = binding, generation = { id: 1 }, entry
+  const ctx = {
+    connection: { isLoopback: true, generation: { getSnapshot: () => generation } },
+    sessions: { binding: () => active },
+    uiSession: { provide(spec) { entry = spec; return () => { entry = undefined } } },
+  }
+  const publisher = registerProof(ctx, binding)
+  const feed = entry.resolve(binding).props.tobkiriSurfaceProof
+  assert.equal(feed, publisher.source)
+  const owner = () => proofOwner(feed.getSnapshot(), 'one', generation, feed)
+  return { publisher, feed, owner, rebind() { active = { ...binding } }, reconnect() { generation = { id: 2 } } }
+}
+
+test('only the selected local check produces its immutable, read-only transcript', () => {
+  const { publisher, feed, owner } = localCheck()
+  assert.equal(publisher.checkSelected('other'), undefined)
+  assert.equal(feed.getSnapshot(), null)
+  const seen = []
+  let parsed
+  const off = feed.subscribe(() => {
+    const current = owner()
+    if (!parsed) {
+      parsed = current
+      publisher.publish(2)
+      assert.equal(parsed.snapshot().phase, 'running')
+    }
+    const frame = openSurface(current.json, current, renderer).view()
+    const { initial, attempts } = record(current.json, ['all'], current)
+    assert.deepEqual(frame, initial)
+    assert.equal(attempts[0].outcome.code, 'read-only')
+    assert.equal(current.snapshot().instance, feed.getSnapshot())
+    assert(Object.isFrozen(feed.getSnapshot()))
+    seen.push([feed.getSnapshot().event, frame.code, frame.parts[0].current])
+  })
+  publisher.checkSelected('fixed-booklet')
+  publisher.checkSelected('fixed-booklet')
+  assert.deepEqual(seen, [['parsed', 'running', 1], ['validated', 'done', 2]])
+  assert.equal(parsed.snapshot(), null)
+  const done = owner()
+  assert.equal(done.snapshot().instance.pages, 3)
+  off()
+  publisher.dispose()
+  assert.equal(done.snapshot(), null)
+})
+
+test('withdrawal or replacement between parsing and validation does not complete', () => {
+  for (const change of [x => x.publisher.disable(), x => x.publisher.dispose(), x => x.rebind(), x => x.reconnect()]) {
+    const x = localCheck()
+    let parsed
+    const off = x.feed.subscribe(() => {
+      if (parsed) return
+      parsed = x.owner()
+      change(x)
+    })
+    x.publisher.checkSelected('fixed-booklet')
+    off()
+    assert.equal(x.feed.getSnapshot(), null)
+    assert.equal(parsed.snapshot(), null)
+  }
+})
+
+test('missing terminal evidence and failed stages cannot report local success', () => {
+  const read = (event, pages) => {
+    const value = Object.freeze({ id: 'booklet.check', version: 1, revision: 1, target: 'fixed-booklet',
+      sessionId: 'one', generation: 1, event, pages, elapsed: 0 })
+    return proofOwner(value, 'one', { id: 1 }, { getSnapshot: () => value })
+  }
+  for (const args of [['validated', null], ['validated', 2], ['unknown', 3], ['parsed', 3]]) {
+    assert.equal(read(...args), undefined)
+  }
+  for (const [event, n] of [['invalid-json', 0], ['invalid-booklet', 1]]) {
+    const owner = read(event, null)
+    const { initial } = record(owner.json, [], owner)
+    assert.deepEqual([initial.kind, initial.code, initial.parts[0].current], ['error', 'failed', n])
+  }
+})

@@ -175,11 +175,12 @@ export function apply(ctx) {
       const { tab } = useTabInfo()
       const connected = useSyncExternalStore(generation.subscribe, generation.getSnapshot)
       const proof = useSyncExternalStore(tobkiriSurfaceProof.subscribe, tobkiriSurfaceProof.getSnapshot)
-      const owner = proofOwner(proof, sessionId, connected)
+      const owner = proofOwner(proof, sessionId, connected, tobkiriSurfaceProof)
       if (owner) {
-        const frame = openSurface(proofJson, owner, renderer).view()
-        if (frame.kind === 'ready') return <section className="tbs" aria-label="登録表示の合成見本">
-          <strong>固定の合成データ · 表示のみ</strong>
+        const frame = openSurface(owner.json, owner, renderer).view()
+        if (frame.parts) return <section className="tbs" aria-label="登録表示の合成見本">
+          <strong>{owner.json === proofJson ?
+            '固定の合成データ · 表示のみ' : '固定の冊子をローカルで検証 · 表示のみ'}</strong>
           <View frame={frame} visible={tab.visible} />
         </section>
       }

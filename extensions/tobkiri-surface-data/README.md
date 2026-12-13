@@ -48,6 +48,14 @@ dsh plugin --profile web add ./tobkiri-surface-data-0.1.0.tgz
 
 空、対象外、未対応版、接続・Session 世代の交替では元の見本のままです。`disable()` は表示を無効にし、`dispose()` は登録を解除します。再登録時は旧登録を解除してください。記録側も同じ `proofJson` と `proofOwner` を使えます。
 
+### 選んだ固定冊子の検証（同じ Client 内、任意）
+
+登録だけでは何も処理しません。上記の呼び出し側が固定冊子を明示的に選んだ場合だけ、新しい登録で `checkSelected('fixed-booklet')` を一度呼べます。実際に検証するのはメモリ上の一つの定数だけです。ファイル・編集欄・会話・ジョブの内容は読みません。選択 UI は追加しません。
+
+手動の `publish` とは同じ登録で併用できません。JSON の解析で 1/2、冊子形式と三ページの順序を検証した結果があるときだけ 2/2 です。失敗時は確認済みの工程数で止まります。記録側では Web と同じ読み取り専用の `source` を購読できます。更新ごとに `const owner = proofOwner(source.getSnapshot(), sessionId, generation, source)` として、値がある間だけ `record(owner.json, [], owner)` を呼びます。
+
+登録者は交換前に必ず `dispose()` します。解析・検証の順に同期通知し、描画のための待ち時間は設けません。Web は最新値を読み取るため、途中の 1/2 が別のフレームに描画される保証はありません。
+
 ## 記録用レンダラー
 
 このディレクトリで以下のように呼び出せます。インストール後の公開モジュール名は tobkiri-surface-data/record です。

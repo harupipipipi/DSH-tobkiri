@@ -66,6 +66,26 @@ export const proofJson = JSON.stringify({
   source: proofSource, parts: [{ kind: 'status' }],
 })
 
+// The logic sees only one in-memory document, never the editor or a Job.
+const booklet = '{"schema":"booklet/1","pages":[1,2,3]}'
+const bookletSource = Object.freeze({ id: 'booklet.check', version: 1, target: 'fixed-booklet', revision: 1 })
+const bookletJson = JSON.stringify({
+  schema: 'tobkiri.surface/1', renderer: 'standard/1', id: 'booklet-check',
+  source: bookletSource, parts: [{ kind: 'status' }],
+})
+
+function inspectBooklet(current, report) {
+  let doc
+  try { doc = JSON.parse(booklet) } catch { return report('invalid-json') }
+  report('parsed')
+  // A subscriber may withdraw or replace this registration during publication.
+  if (!current()) return
+  if (doc?.schema !== 'booklet/1' || Object.keys(doc).length !== 2 || JSON.stringify(doc) !== booklet ||
+    !Array.isArray(doc.pages) || doc.pages.length !== 3 ||
+    !doc.pages.every((page, index) => page === index + 1)) return report('invalid-booklet')
+  report('validated', doc.pages.length)
+}
+
 export function registerProof(ctx, binding) {
   if (!ctx.connection.isLoopback || typeof binding?.sessionId !== 'string' || !binding.sessionId) return
   const { sessionId } = binding
@@ -74,7 +94,7 @@ export function registerProof(ctx, binding) {
     ctx.sessions.binding(sessionId) === binding
   if (!Number.isSafeInteger(generation?.id) || !current()) return
   const listeners = new Set()
-  let value = null, disabled = false
+  let value = null, disabled = false, mode = null
   const source = Object.freeze({
     getSnapshot: () => !disabled && current() ? value : null,
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
@@ -93,8 +113,22 @@ export function registerProof(ctx, binding) {
     update(null)
   }
   return {
+    source,
+    checkSelected(target) {
+      if (target !== bookletSource.target || mode || disabled || !current()) return
+      mode = 'booklet'
+      const started = performance.now()
+      const active = () => !disabled && current()
+      return inspectBooklet(active, (event, pages = null) => {
+        if (active()) update(Object.freeze({
+          sessionId, generation: generation.id, ...bookletSource, event, pages,
+          elapsed: Math.floor((performance.now() - started) / 1000),
+        }))
+      })
+    },
     publish(step, version = 1, revision = 1) {
-      if (disabled || !current()) return
+      if (disabled || !current() || mode === 'booklet') return
+      mode = 'demo'
       if ((step !== 1 && step !== 2) || version !== proofSource.version ||
         revision !== proofSource.revision) return update(null)
       update(Object.freeze({ sessionId, generation: generation.id, step, version, revision }))
@@ -104,15 +138,39 @@ export function registerProof(ctx, binding) {
   }
 }
 
-export function proofOwner(value, sessionId, generation) {
+const events = {
+  parsed: ['running', 1, '冊子のデータを読み取りました。'],
+  'invalid-json': ['failed', 0, '冊子のデータを読み取れません。'],
+  'invalid-booklet': ['failed', 1, '冊子の形式かページ順が違います。'],
+  validated: ['done', 2, '冊子の形式と全三ページの順序を確認しました。'],
+}
+
+function bookletOwner(value, feed) {
+  if (!Object.isFrozen(value) || feed?.getSnapshot() !== value ||
+    !Number.isSafeInteger(value.elapsed) || value.elapsed < 0 || Object.keys(value).length !== 9 ||
+    value.id !== bookletSource.id || value.target !== bookletSource.target ||
+    value.version !== bookletSource.version || value.revision !== bookletSource.revision ||
+    typeof value.event !== 'string' || !Object.hasOwn(events, value.event) ||
+    value.pages !== (value.event === 'validated' ? 3 : null)) return
+  const [phase, current, detail] = events[value.event]
+  const state = Object.freeze({
+    source: bookletSource, instance: value, expiresAt: Number.MAX_SAFE_INTEGER,
+    phase, current, total: 2, elapsed: value.elapsed,
+    detail, attention: null, options: Object.freeze([]), selected: null, actions: Object.freeze([]),
+  })
+  return { json: bookletJson, snapshot: () => feed.getSnapshot() === value ? state : null }
+}
+
+export function proofOwner(value, sessionId, generation, feed) {
   if (!value || !Number.isSafeInteger(generation?.id) || value.generation !== generation.id ||
-    value.sessionId !== sessionId ||
-    value.version !== proofSource.version || value.revision !== proofSource.revision ||
+    value.sessionId !== sessionId) return
+  if (Object.hasOwn(value, 'event') || Object.hasOwn(value, 'id')) return bookletOwner(value, feed)
+  if (value.version !== proofSource.version || value.revision !== proofSource.revision ||
     (value.step !== 1 && value.step !== 2)) return
   const state = {
     source: proofSource, instance: {}, expiresAt: Number.MAX_SAFE_INTEGER,
     phase: value.step === 1 ? 'running' : 'done', current: value.step, total: 2, elapsed: value.step,
     detail: '固定の合成データです。', attention: null, options: [], selected: null, actions: [],
   }
-  return { snapshot: () => state }
+  return { json: proofJson, snapshot: () => state }
 }
