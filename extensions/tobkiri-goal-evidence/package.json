@@ -1,0 +1,35 @@
+{
+  "name": "tobkiri-goal-evidence",
+  "version": "0.1.0",
+  "description": "Explicit bounded evidence checks for a projected DSH Goal",
+  "type": "module",
+  "license": "MIT",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "src/evidence.js",
+    "src/service.js",
+    "lib/client.js",
+    "cordis.patch.yml"
+  ],
+  "engines": { "node": ">=22.19.0", "dsh": ">=0.3.0-rc.1" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/evidence.test.mjs",
+    "test:web": "node test/web.mjs"
+  },
+  "devDependencies": {
+    "esbuild-wasm": "0.25.11",
+    "playwright-core": "1.62.1"
+  }
+}
