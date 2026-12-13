@@ -73,7 +73,6 @@ function Studio() {
   function stage(form) {
     clear()
     setEditing(form)
-    if (form) tell('入力中です。反映または取り消してから保存してください。')
   }
   function display(next, applied = false) {
     setEditing('')
@@ -91,7 +90,9 @@ function Studio() {
       const next = inspect(JSON.stringify(copy), record?.id)
       display(next, applied)
       write(format(next.definition))
-      tell('編集に反映しました。まだ保存していません。')
+      tell(record && JSON.stringify(next.definition) === record.text
+        ? '保存した版 ' + record.revision + ' と同じ内容です。'
+        : '編集に反映しました。まだ保存していません。')
     } catch (error) {
       warn((error instanceof Invalid ? error.message : messages.shape) + ' 元の定義は変えていません。')
     }
@@ -135,6 +136,13 @@ function Studio() {
             !value.revision || (revision && value.revision !== revision)) throw new Invalid('stale')
         const next = inspect(value.text, body.id)
         if (op === 'archive') {
+          // A read can reveal a newer saved version. Never advance the editor's save base here.
+          const latest = value.history[0]
+          if (latest?.revision > record.history[0]?.revision) {
+            current({ ...record, history: value.history })
+            list({ ...catalog, rows: catalog.rows.map(row => row.id === record.id
+              ? { id: row.id, title: latest.title, revision: latest.revision } : row) })
+          }
           show({ revision, actions: next.definition.changes.actions, text: format(next.definition) })
           return
         }
@@ -166,7 +174,7 @@ function Studio() {
       <fieldset disabled={pending}>
         <div className="tfs-line tfs-toolbar">
           <select aria-label="保存済みの定義" value={target} onChange={e => { pick(e.target.value); ask(false) }}>
-            {!target && <option value="">保存済みの定義なし</option>}
+            {!target && <option value="">{catalog ? '保存済みの定義なし' : '保存済みの定義は未確認'}</option>}
             {catalog?.rows.map(row => <option key={row.id} value={row.id}>{row.title} · {row.id} · 版 {row.revision}</option>)}
           </select>
           <button disabled={!target || !!editing} onClick={() => load('read')}>最新版を開く</button>
@@ -181,9 +189,13 @@ function Studio() {
           <h2>{definition.title}</h2>
           <small>Flow ID　{definition.id} · {record ? '版 ' + record.revision : '未保存'}{dirty ? ' · 編集中' : ''}</small>
         </div>
+        {record && record.history[0]?.revision > record.revision &&
+          <p>履歴の確認時点で {record.id} の保存先は版 {record.history[0].revision} です。未保存の編集を控えてから最新版を開いてください。</p>}
         <p className="tfs-note" role={invalid || issue ? 'alert' : 'status'}>
           {invalid ? invalid + ' 最後に検証できたグラフを表示しています。保存できません。'
-            : issue || notice || (pending ? '読み込み中…' : '検証済み。ノードを選んで接続や設定を編集できます。')}
+            : issue || notice || (pending ? '読み込み中…'
+              : editing ? '入力中です。反映または取り消してから保存してください。'
+              : '検証済み。ノードを選んで接続や設定を編集できます。')}
         </p>
         <fieldset disabled={!!invalid}>
           <div className="tfs-line">
