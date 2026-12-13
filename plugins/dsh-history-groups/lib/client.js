@@ -260,14 +260,15 @@ window.__ModuleLoader__.load({
 
     function mount(ctx) {
       const listeners = new Set();
-      let request, draft, form;
+      let request, draft, form, returning;
       function refresh() { for (const fn of listeners) fn(); }
       function watch(fn) { listeners.add(fn); return () => listeners.delete(fn); }
-      function open(target) {
+      function open(target, button) {
         form = ctx.configForms.get(NS);
         const head = read(form.getSnapshot());
         if (head && (!draft || (!draft.dirty && !same(draft.base, head)))) draft = new Draft(head);
-        request = { target };
+        returning = undefined;
+        request = { target, footer: button && { button, list: ctx.sessions.list.getSnapshot() } };
         refresh();
       }
       function close() { request = undefined; refresh(); }
@@ -279,7 +280,7 @@ window.__ModuleLoader__.load({
         const dirty = React.useSyncExternalStore(watch, () => Boolean(draft?.dirty));
         const title = '履歴グループ' + (dirty ? '（未保存）' : '');
         return h('button', {
-          type: 'button', title, 'aria-label': title, onClick: () => open(),
+          type: 'button', title, 'aria-label': title, onClick: e => open(undefined, e.currentTarget),
           style: { display: 'flex', alignItems: 'center', padding: '8px 10px', gap: '8px',
             cursor: 'pointer', color: 'inherit', font: 'inherit', borderRadius: '8px' },
         }, h('svg', { width: 18, height: 18, viewBox: '0 0 24 24', fill: 'none',
@@ -292,7 +293,7 @@ window.__ModuleLoader__.load({
           onClick: () => { setMenuOpen(false); open(sessionId); } }, '履歴グループに配置…');
       }
 
-      function Editor({ target }) {
+      function Editor({ target, footer }) {
         const settings = useStore(form);
         const head = read(settings);
         if (head && !draft) draft = new Draft(head);
@@ -309,8 +310,18 @@ window.__ModuleLoader__.load({
         React.useEffect(() => {
           const dialog = modal.current;
           dialog.showModal();
-          return () => dialog.close();
-        }, []);
+          return () => {
+            dialog.close();
+            if (!footer || returning !== footer) return;
+            returning = undefined;
+            const { button, list } = footer, doc = dialog.ownerDocument;
+            if (doc.activeElement === doc.body && doc.hasFocus() && list.phase === 'ready' &&
+                list === ctx.sessions.list.getSnapshot() && button.isConnected && button.ownerDocument === doc &&
+                !doc.querySelector('dialog[open], [aria-modal="true"], [data-menu-popup], [role="menu"]') &&
+                !button.closest('[hidden], [inert], [aria-hidden="true"], :disabled, [aria-disabled="true"]') &&
+                button.getClientRects().length) button.focus({ preventScroll: true });
+          };
+        }, [footer]);
         const items = draft?.items ?? [];
         const names = useTitles(list, workspace, items, target);
         const targetKey = target && [...names].find(([, row]) => row.id === target)?.[0];
@@ -325,6 +336,12 @@ window.__ModuleLoader__.load({
         const invalid = draft && !draft.items;
         const conflict = draft && head && !same(head, draft.base);
         const busy = Boolean(draft?.busy);
+        const dismiss = !footer ? close : () => {
+          if (busy || request?.footer !== footer) return;
+          const dialog = modal.current;
+          if (dialog?.contains(dialog.ownerDocument.activeElement)) returning = footer;
+          close();
+        };
         const locked = busy || !!confirm || !draft;
         const dirty = Boolean(draft?.dirty);
         function render(message) { tell(message); update(); refresh(); }
@@ -429,12 +446,12 @@ window.__ModuleLoader__.load({
           : dirty ? '未保存' : '保存版 ' + draft.base.doc.version;
         return h('dialog', {
           ref: modal, role: 'dialog', 'aria-modal': 'true', 'aria-label': '履歴グループ', className: 'tg117',
-          onCancel: e => { e.preventDefault(); if (confirm) ask(null); else if (!busy) close(); },
+          onCancel: e => { e.preventDefault(); if (confirm) ask(null); else if (!busy) dismiss(); },
         },
         h('style', null, styles),
         h('div', { className: 'bar' },
           h('h2', { style: { flex: 1 } }, '履歴グループ'),
-          h('button', { type: 'button', disabled: busy, onClick: close }, '閉じる')),
+          h('button', { type: 'button', disabled: busy, onClick: dismiss }, '閉じる')),
         h('small', null, '表示専用。Project 所属や作業ディレクトリ、ファイルは変わりません。'),
         h('p', { role: 'status', 'aria-live': 'polite', 'aria-atomic': true },
           feedback, dirty && (conflict || !head) ? ' 未保存' : '',
