@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react'
 import { latest, modes } from './rules.js'
-import { inspect, load, namespace, preview, save } from './profile.js'
+import { inspect, load, namespace, preview, refreshTarget, save } from './profile.js'
 
 const reasons = new Map([
   ['missing', '未登録または削除済み'], ['broken', '構成エラー'], ['duplicate', 'ID が重複'],
@@ -78,6 +78,17 @@ function Editor({ remote, canWrite }) {
       if (!current()) return
       if (option.reason) throw new Error(option.reason)
       edit({ ...draft, preset: id, pin: option.pin })
+    })
+  }
+
+  function refresh() {
+    if (busy || !draft.preset) return
+    edit({ ...draft, pin: '' })
+    return run(async current => {
+      const { state: fresh, pin } = await refreshTarget(remote, state, draft.preset)
+      if (!current()) return
+      setState(fresh)
+      edit({ ...draft, pin })
     })
   }
 
@@ -163,11 +174,11 @@ function Editor({ remote, canWrite }) {
             </option>)}
           </select></label>
         </div>
-        <p>大文字と小文字を区別します。正規表現は使いません。{draft.pin && '対象版：' + draft.pin.slice(0, 10)}</p>
+        <p>大文字と小文字を区別します。正規表現は使いません。{draft.preset && '対象版：' + (draft.pin.slice(0, 10) || '未確認')}</p>
         <div className="prp-row">
           <button type="button" className="prp-primary" disabled={!draft.pin}
             onClick={() => commit(draft)}>保存して有効化</button>
-          {draft.preset && <button type="button" onClick={() => choose(draft.preset)}>最新の版を確認</button>}
+          {draft.preset && <button type="button" onClick={refresh}>最新の版を確認</button>}
           {draft.version > 0 && <button type="button" onClick={() => edit(empty)}>編集をやめる</button>}
         </div>
       </section>}

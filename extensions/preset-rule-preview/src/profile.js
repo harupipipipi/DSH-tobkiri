@@ -83,6 +83,20 @@ function checkRevision(before, current) {
   }
 }
 
+// Only the explicit “latest version” action reads two fresh snapshots.
+// Bind the displayed pin to the same inventory as the returned option.
+export async function refreshTarget(remote, before, id) {
+  const first = await load(remote)
+  checkRevision(before, first)
+  const prior = await inspect(remote, first, id)
+  if (prior.reason) throw new Error(prior.reason)
+  const state = await load(remote)
+  checkRevision(first, state)
+  const option = await inspect(remote, state, id)
+  if (option.reason || option.pin !== prior.pin) throw new Error(option.reason ?? 'changed')
+  return { state, pin: option.pin }
+}
+
 export async function preview(remote, sample, before) {
   const state = await load(remote)
   if (before) checkRevision(before, state)

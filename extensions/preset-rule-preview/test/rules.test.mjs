@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { append, decode, encode, latest, matching } from '../src/rules.js'
-import { inspect, load, namespace, preview, save } from '../src/profile.js'
+import { inspect, load, namespace, preview, refreshTarget, save } from '../src/profile.js'
 import { fixture } from './fixture.js'
 
 async function draft(f, patch = {}) {
@@ -173,6 +173,31 @@ function noEffects(f) {
   assert.equal(f.writes.length, 0)
   assert.doesNotMatch(JSON.stringify(f.calls), /最初に開く画面を設計|forbidden|settings\/update/)
 }
+
+test('refresh: use a fresh inventory and declaration together without editing the saved rule', async () => {
+  const f = await sampleHistory(), before = await load(f.remote), saved = f.journal
+  f.declaration = 'v2'
+  f.rows = []
+  const refreshed = await refreshTarget(f.remote, before, 'chat')
+  assert.equal(refreshed.pin, (await inspect(f.remote, await load(f.remote), 'chat')).pin)
+  assert.deepEqual(refreshed.state.options.get('chat').tools, [])
+  assert.deepEqual(refreshed.state.history, before.history)
+  assert.equal(f.journal, saved)
+  assert.equal((await preview(f.remote, '最初に開く画面を設計', before)).candidate, null)
+  noEffects(f)
+})
+
+test('refresh: deletion, unavailable roster or a mid-read change must not supply a pin', async () => {
+  for (const change of [
+    f => { f.presets = [] }, f => { f.presets = null }, f => { f.unreadable = true },
+    f => { f.declaration = 'v2' }, f => { f.rows = [] }, f => { f.revision++ },
+  ]) {
+    const f = await sampleHistory(), before = await load(f.remote)
+    await assert.rejects(refreshTarget(whileReading(f, () => change(f)), before, 'chat'),
+      /missing|roster-unavailable|unreadable|changed|conflict/)
+    noEffects(f)
+  }
+})
 
 test('preview: a rule disabled during a declaration read cannot still be recommended', async () => {
   const f = await sampleHistory(), state = await load(f.remote)
