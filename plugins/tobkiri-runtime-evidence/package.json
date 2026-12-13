@@ -1,0 +1,22 @@
+{
+  "name": "tobkiri-runtime-evidence",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read-only, source-labelled snapshots of DSH Web's own activity and connection state.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "cordis.patch.yml"],
+  "engines": { "dsh": ">=0.3.0-rc.1", "node": ">=22.19" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "scripts": { "test": "node --test test/evidence.test.mjs" }
+}
