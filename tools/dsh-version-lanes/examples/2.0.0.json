@@ -1,0 +1,51 @@
+{
+  "manifest": {
+    "name": "tobkiri-reading-style",
+    "version": "2.0.0",
+    "private": true,
+    "author": "local-owner",
+    "engines": {
+      "dsh": "0.3.0-rc.1"
+    },
+    "peerDependencies": {
+      "@deepseek-ai/dsh-client-ui-theme": "0.3.0-rc.1"
+    },
+    "dsh": {
+      "manifestVersion": 1,
+      "bundle": {
+        "patch": "cordis.patch.yml"
+      }
+    },
+    "tobkiriRevision": {
+      "permissions": [],
+      "requirements": [
+        {
+          "mode": "any",
+          "tags": [
+            "web",
+            "reading"
+          ],
+          "prefer_pack": true
+        },
+        {
+          "mode": "all",
+          "tags": [
+            "palette",
+            "font-size"
+          ],
+          "prefer_pack": false
+        }
+      ]
+    }
+  },
+  "patch": [
+    {
+      "id": "ui-theme",
+      "name": "@deepseek-ai/dsh-client-ui-theme",
+      "config": {
+        "preference": "dark",
+        "fontSize": 19
+      }
+    }
+  ]
+}
