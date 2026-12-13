@@ -115,6 +115,11 @@
       }
       function install(ctx) {
         const rpc = ctx.remote[namespace], resets = new Set();
+        // connection/reset announces establishment, not loss. A retained
+        // history window can outlive the connection that produced the card.
+        const connection = ctx.connection.generation;
+        const currentId = () => connection.getSnapshot()?.id;
+        const subscribe = notify => connection.subscribe(notify);
         ctx.on('connection/reset', () => { for (const reset of resets) reset(); });
         function windowOf(binding) {
           const visible = binding.session.getSnapshot();
@@ -126,7 +131,7 @@
           if (!seq(first) || !seq(last) || first > last) throw Error();
           return { first, last };
         }
-        function Page({ sessionId, signal }) {
+        function Page({ sessionId, signal, connectionId }) {
           const [report, show] = React.useState(null);
           const [busy, setBusy] = React.useState(false);
           const generation = React.useRef(0);
@@ -159,8 +164,9 @@
           }, [report]);
 
           async function read() {
-            if (!binding || active.current || signal.aborted) return;
+            if (!binding || active.current || signal.aborted || currentId() !== connectionId) return;
             const epoch = ++generation.current;
+            const current = () => !signal.aborted && epoch === generation.current && currentId() === connectionId;
             active.current = true;
             expires.current = Date.now() + 60000;
             show(null);
@@ -168,18 +174,18 @@
             try {
               const { first, last } = windowOf(binding);
               const reply = await rpc.read(sessionId, first, last);
-              if (signal.aborted || epoch !== generation.current) return;
+              if (!current()) return;
               if (binding !== ctx.sessions.binding(sessionId)) throw Error();
               const now = windowOf(binding);
               if (!reply.ok || !valid(reply.value) || now.first !== first || now.last !== last ||
                   (reply.value.kind === 'ready' && (reply.value.first !== first || reply.value.last !== last))) throw Error();
-              if (!signal.aborted && epoch === generation.current) {
+              if (current()) {
                 show(Date.now() >= expires.current ? { kind: 'stale' } : reply.value);
               }
             } catch {
-              if (!signal.aborted && epoch === generation.current) show({ kind: 'unknown' });
+              if (current()) show({ kind: 'unknown' });
             } finally {
-              if (epoch === generation.current) { active.current = false; setBusy(false); }
+              if (current()) { active.current = false; setBusy(false); }
             }
           }
           return h('section', { 'aria-label': title, className: 'tk-compaction' },
@@ -191,8 +197,11 @@
         }
         function Body({ useTabInfo, sessionId }) {
           const { tab } = useTabInfo();
-          return !tab.visible || tab.signal.aborted ? null
-            : h(Page, { key: JSON.stringify([sessionId, tab.id]), sessionId, signal: tab.signal });
+          const connectionId = React.useSyncExternalStore(subscribe, currentId);
+          if (!tab.visible || tab.signal.aborted) return null;
+          if (!seq(connectionId)) return h('p', { role: 'status' }, '接続を確認できません。再接続後に照合してください。');
+          return h(Page, { key: JSON.stringify([sessionId, tab.id, connectionId]),
+            sessionId, signal: tab.signal, connectionId });
         }
         ctx.remoteAccess.whenAccess(namespace + '/read', function* () {
           const slot = 'sidebar.right.pane.tab';
@@ -204,7 +213,7 @@
       return { inject: ['remote'], async apply(ctx) {
         if (!ctx.remote.$host.isLoopback) return;
         await ctx.remote.$mount(wire);
-        ctx.inject(['remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sidebarRightTabs', 'sessions'], install);
+        ctx.inject(['remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sidebarRightTabs', 'sessions', 'connection'], install);
       } };
     },
   });
