@@ -13,11 +13,29 @@ export function readTokens(value, { min, max, step }) {
   return { tokens: Number(tokens) }
 }
 
-export function contractOf({ provider, model, field, min, max, step }) {
+export function contractOf(declaration) {
+  const { provider, model, field, min, max, step, revision } = declaration
+  const contract = { provider, model, field, min, max, step, revision }
   if (typeof provider !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(provider) ||
+    Object.keys(declaration).some(key => !Object.hasOwn(contract, key)) ||
     typeof model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,119}$/.test(model) ||
     model.includes('//') || field !== 'thinking_token_budget' ||
+    (revision !== undefined && (typeof revision !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(revision))) ||
     ![min, max, step].every(n => Number.isSafeInteger(n) && n > 0) ||
     min > max || (max - min) % step !== 0) throw Error('Unsupported receiver contract')
-  return Object.freeze({ provider, model, field, min, max, step })
+  return Object.freeze(contract)
+}
+
+export const messages = text => [{ role: 'user', content: [{ type: 'text', text }] }]
+
+// Check both the SDK's proposed payload and the serialized body handed to
+// the transport. No headers, auth data or original body are logged or kept.
+export function matchesPreview(job, body) {
+  const cap = body?.max_tokens ?? body?.max_completion_tokens
+  return cap === job.ceiling && (body.max_tokens === undefined || body.max_completion_tokens === undefined) &&
+    body.thinking_token_budget === job.tokens && body.reasoning_effort === job.wireEffort &&
+    body.model === job.model && body.stream === true && body.tools === undefined &&
+    body.thinking === undefined && body.reasoning === undefined && body.chat_template_kwargs === undefined &&
+    body.provider === undefined && body.providerOptions === undefined &&
+    JSON.stringify(body.messages) === JSON.stringify(messages(job.text))
 }

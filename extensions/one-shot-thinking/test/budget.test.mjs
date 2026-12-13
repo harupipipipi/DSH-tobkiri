@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Context } from '@deepseek-ai/cordis'
 import Llm from '@deepseek-ai/dsh-llm'
-import { contractOf, readTokens } from '../budget.js'
+import { contractOf, matchesPreview, readTokens } from '../budget.js'
 import { declaration, provider, model, install, fixture, transport } from './receiver.mjs'
 
 const budget = n => readTokens(n, contractOf(declaration))
@@ -18,8 +18,20 @@ test('decimal SI uses integer arithmetic, bounded by the declared minimum, maxim
   assert.match(budget('499').error, /範囲/)
   assert.match(budget('32.001k').error, /範囲/)
   for (const invalid of [{ step: 0 }, { min: 0 }, { max: 0 }, { max: 32001 },
-    { provider: '*' }, { model: '*' }, { field: 'custom.path' }]) {
+    { provider: '*' }, { model: '*' }, { field: 'custom.path' }, { revision: 'a b' }, { revision: 1 }, { unknown: true }]) {
     assert.throws(() => contractOf({ ...declaration, ...invalid }))
+  }
+})
+
+test('both checks require one exact wire ceiling, budget, effort, destination and one user text', () => {
+  const job = { ceiling: 3000, tokens: 1500, wireEffort: 'medium', model, text: 'Test' }
+  const body = { max_completion_tokens: 3000, thinking_token_budget: 1500, reasoning_effort: 'medium', model,
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Test' }] }], stream: true }
+  assert(matchesPreview(job, body))
+  for (const change of [{ max_tokens: 3000 }, { max_completion_tokens: 512 }, { thinking_token_budget: 1000 },
+    { reasoning_effort: 'high' }, { model: 'other' }, { tools: [] }, { provider: {} }, { reasoning: {} },
+    { messages: [...body.messages, ...body.messages] }, { messages: [{ ...body.messages[0], role: 'assistant' }] }]) {
+    assert(!matchesPreview(job, { ...body, ...change }))
   }
 })
 
@@ -130,11 +142,18 @@ test('insufficient output or incompatible catalog; actual SDK context clamping n
   assert.equal((await f.invoke('32k -- Hi')).kind, 'error')
   f.selected.compat.thinkingTokenBudgetField = 'thinking_token_budget'
   f.selected.contextWindow = 35000
-  assert.equal((await f.invoke('32k -- Hi')).kind, 'success')
-  const blocked = await f.invoke(send)
+  const blocked = await f.invoke('32k -- Hi')
   assert.equal(blocked.kind, 'error')
-  assert.match(blocked.text, /出力枠/)
+  assert.match(blocked.text, /500〜29500/)
+  assert.equal((await f.invoke(send)).kind, 'error')
   assert.equal(f.wires.length, 0)
+  const quote = await f.invoke('29.5k -- Hi')
+  assert.match(quote.text, /500〜29500.*出力枠：30903/)
+  assert.equal((await f.invoke(send)).kind, 'success')
+  assert.equal(f.wires[0].thinking_token_budget, 29500)
+  assert.equal(f.wires[0].max_completion_tokens, 30903)
+  assert.equal((await f.invoke('29.5k -- ' + 'a'.repeat(4000))).kind, 'error')
+  assert.equal(f.wires.length, 1)
 })
 
 test('concurrent explicit sends do not capture ordinary calls; duplicate confirmation consumed synchronously', async t => {
@@ -174,6 +193,7 @@ test('a 429 on the exact adapter request is not retried, disclosed or reported a
   const result = await f.invoke(send)
   assert.equal(result.kind, 'error')
   assert.doesNotMatch(result.text, /Private diagnostic/)
+  assert.match(result.text, /送信処理は開始済み.*料金は確認できません/)
   assert.equal((await f.invoke(send)).kind, 'error')
   assert.equal(f.wires.length, 1)
   assert.equal(f.profile.thinkingBudgets.medium, 4000)
@@ -190,4 +210,122 @@ test('an unrecognized receiver or a different registered model generation cannot
   assert.equal((await f.invoke(send)).kind, 'error')
   assert.equal((await f.invoke('1k -- New')).kind, 'error')
   assert.equal(f.wires.length, 0)
+})
+
+test('a smaller cap exposes only whole supported steps; exact boundary reserves answer room', async t => {
+  const f = await setup(t, undefined, data => {
+    Object.assign(data.declaration, { min: 125, max: 32125 })
+    data.profile.configuredMaxTokens.set(model, 3024)
+    data.selected.compat.maxTokensField = 'max_tokens'
+  })
+  assert.match((await f.invoke('')).text, /125〜1625/)
+  assert.equal((await f.invoke('2125 -- Test')).kind, 'error')
+  assert.match((await f.invoke('1.625k -- Test')).text, /125〜1625.*出力枠：3024/)
+  assert.equal((await f.invoke(send)).kind, 'success')
+  assert.equal(f.wires[0].max_tokens, 3024)
+  assert.equal(f.wires[0].max_completion_tokens, undefined)
+  assert.equal(f.wires[0].thinking_token_budget, 1625)
+  f.profile.configuredMaxTokens.set(model, 1149)
+  assert.match((await f.invoke('125 -- Hi')).text, /125〜125/)
+  f.profile.configuredMaxTokens.set(model, 1148)
+  assert.match((await f.invoke('125 -- Hi')).text, /出力枠/)
+  assert.equal(f.wires.length, 1)
+})
+
+test('disclose the SDK effort alias or absence on both preview and receipt; reject unsupported mappings', async t => {
+  const f = await setup(t)
+  f.selected.thinkingLevelMap = { medium: 'high' }
+  assert.match((await f.invoke('1.5k -- Test')).text, /offline-v1.*medium（送出：high）・1500/)
+  assert.match((await f.invoke(send)).text, /medium（送出：high）・1500/)
+  assert.equal(f.wires[0].reasoning_effort, 'high')
+  assert.equal(f.wires[0].thinking_token_budget, 1500)
+  f.selected.thinkingLevelMap.medium = 'none'
+  assert.equal((await f.invoke('1.5k -- Test')).kind, 'error')
+  f.selected.thinkingLevelMap = {}
+  f.selected.compat.supportsReasoningEffort = false
+  assert.match((await f.invoke('1.5k -- Numeric')).text, /送出：数値のみ/)
+  assert.match((await f.invoke(send)).text, /送出：数値のみ/)
+  assert.equal(f.wires[1].reasoning_effort, undefined)
+  assert.equal(f.wires[1].thinking_token_budget, 1500)
+})
+
+test('late SDK sampling overlays cannot override the preview; ordinary sampling is still supported', async t => {
+  const f = await setup(t)
+  for (const invalid of [{ max_completion_tokens: 512 }, { max_tokens: 512 }, { thinking_token_budget: 500 },
+    { reasoning_effort: 'high' }, { messages: [] }, { tools: [] }]) {
+    f.selected.samplingParamsByThinkingLevel = { medium: invalid }
+    assert.equal((await f.invoke('1.5k -- Test')).kind, 'error')
+    assert.equal((await f.invoke(send)).kind, 'error')
+  }
+  f.selected.samplingParamsByThinkingLevel = undefined
+  f.selected.samplingParams = { max_completion_tokens: 512 }
+  assert.equal((await f.invoke('1.5k -- Test')).kind, 'error')
+  assert.equal(f.wires.length, 0)
+  f.selected.samplingParams = { temperature: 0.5 }
+  await f.invoke('1.5k -- Test')
+  assert.equal((await f.invoke(send)).kind, 'success')
+  assert.equal(f.wires[0].temperature, 0.5)
+})
+
+test('changed limits, contract revision, SDK effort, provider or snapshot cannot redeem a confirmation', async t => {
+  const f = await setup(t)
+  for (const [object, key, changed] of [
+    [f.profile, 'piProvider', { ...f.source }],
+    [f.options, 'profiles', () => new Map(f.routes)],
+    [f.selected, 'maxTokens', 40000], [f.selected, 'contextWindow', 100000],
+    [f.selected, 'thinkingLevelMap', { medium: 'low' }],
+    [f.declaration, 'revision', 'offline-v2'], [f.declaration, 'max', 1000], [f.declaration, 'step', 250],
+  ]) {
+    const original = object[key]
+    assert.equal((await f.invoke('1.5k -- Quote')).kind, 'success')
+    object[key] = changed
+    assert.equal((await f.invoke(send)).kind, 'error')
+    object[key] = original
+    assert.equal((await f.invoke(send)).kind, 'error')
+  }
+  await f.invoke('1.5k -- Quote')
+  f.profile.configuredMaxTokens.set(model, 40000)
+  assert.equal((await f.invoke(send)).kind, 'error')
+  assert.equal(f.wires.length, 0)
+  assert.match((await f.invoke('1.5k -- Revised')).text, /出力枠：40000/)
+  assert.equal((await f.invoke(send)).kind, 'success')
+  assert.equal(f.wires[0].max_completion_tokens, 40000)
+})
+
+test('provider change during asynchronous preparation is rechecked before the transport', async t => {
+  const release = Promise.withResolvers(), entered = Promise.withResolvers()
+  const f = await setup(t, undefined, data => {
+    const resolve = data.options.resolveApiKey
+    data.options.resolveApiKey = async (...args) => {
+      entered.resolve()
+      await release.promise
+      return resolve(...args)
+    }
+  })
+  await f.invoke('1k -- Test')
+  const pending = f.invoke(send)
+  await entered.promise
+  f.profile.piProvider = { ...f.source }
+  release.resolve()
+  assert.equal((await pending).kind, 'error')
+  assert.equal((await f.invoke(send)).kind, 'error')
+  assert.equal(f.wires.length, 0)
+})
+
+test('one outstanding send per conversation; cancelling a consumed preview never reports unsent', async t => {
+  const release = Promise.withResolvers(), entered = Promise.withResolvers()
+  const f = await setup(t, async () => { entered.resolve(); await release.promise })
+  await f.invoke('1k -- Test')
+  const pending = f.invoke(send)
+  await entered.promise
+  try {
+    const cancel = await f.invoke('cancel')
+    assert.equal(cancel.kind, 'error')
+    assert.doesNotMatch(cancel.text, /送信していません/)
+    assert.equal((await f.invoke(send)).kind, 'error')
+    assert.equal((await f.invoke('1k -- New')).kind, 'error')
+  } finally { release.resolve() }
+  assert.equal((await pending).kind, 'success')
+  assert.equal((await f.invoke('cancel')).kind, 'error')
+  assert.equal(f.wires.length, 1)
 })

@@ -33,7 +33,7 @@ export function fixture() {
     auth: { credentials: { read: async () => undefined, list: async () => [] },
       authContext: { env: async () => undefined, fileExists: async () => false } },
   }
-  return { routes, profile, selected, options, source }
+  return { routes, profile, selected, options, source, declaration: { ...declaration, revision: 'offline-v1' } }
 }
 
 export function transport(observe) {
@@ -49,5 +49,5 @@ export function transport(observe) {
   }
 }
 export function install(ctx, setup = fixture()) {
-  return registerOneShot(ctx, setup.options, declaration)
+  return registerOneShot(ctx, setup.options, setup.declaration)
 }

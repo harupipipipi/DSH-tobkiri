@@ -5,13 +5,15 @@
 ## 使い方
 
 1. モデルを選び、入力欄の `/askonce` 候補を選択して実行します。対応する場合だけ、そのモデルの予算範囲と刻みが出ます。非対応の場合は通常送信を使ってください。
-2. 例：`/askonce 1.5k -- この文章を要約してください`。この段階では送信しません。結果の行を開き、プロバイダー・モデル・送信先のオリジン、思考設定、範囲、確定値、送る文面を確認します。
+2. 例：`/askonce 1.5k -- この文章を要約してください`。この段階では送信しません。結果の行を開き、プロバイダー・モデル・送信先のオリジン、思考設定、範囲、確定値、送る文面を確認します。モデル側の設定名が異なる場合は `medium（送出：high）` のように表示します。`送出：数値のみ` は数値予算だけを指定し、設定名は送らない意味です。
 3. 送信する場合だけ、2分以内に**同じ会話**で表示された `/askonce send 確認番号` を実行します。標準のコマンド結果に送信値と回答が残ります。`/askonce cancel` で破棄できます。
 
 `k` は10進数です。`1.5k` は1500、`32k` は32000。最大3桁の小数部は `k` 付きのみで、`K`、`Ki`、`1e3`、区切り記号などを拒否します。`0` は思考オフの代用になりません。送信後も既存の思考設定や他の送信の既定値は変わりません。
 
+**指定できる上限は文面によって変わります。** SDK が見積もった思考と回答の合計出力枠から回答用の1024を引き、送信先の上限・刻みに収まる範囲を表示します。たとえば出力枠3000、最小500、500刻みなら思考予算は500・1000・1500です。2000を入力しても1500へ勝手に丸めず、送信前に拒否します。これはリクエストの上限で、回答の長さを保証するものではありません。
+
 - プレビュー本文と回答は DSH の会話のコマンド記録に残ります。秘密を含めないでください。添付・過去の会話・ツールは送信しません。
-- 新しいプレビュー、送信先・設定の変更、期限切れ、再起動などで以前の確認番号は使えなくなります。送信開始後の取消・応答失敗は、利用料が発生しなかったことを意味しません。自動再送しません。
+- 新しいプレビュー、送信先・出力枠・思考設定の変更、期限切れ、再起動などで以前の確認番号は使えなくなります。処理中は同じ会話からもう1件を確定できません。`cancel` で破棄できるのは未確定のプレビューだけです。送信開始後に応答を確認できない場合は未送信とは扱わず、自動再送もしません。
 - 記録は送信時の**指定値**です。サーバーが実際に使ったトークン数や請求額を意味しません。
 
 ## プロバイダー所有者向けの組み込み
@@ -29,9 +31,10 @@ export function apply(ctx) {
 ```
 
 - `providerAdapterOptions` は公式の [PiAiAdapterOptions](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/llm/llm-pi-ai/src/adapter.ts#L94-L141)。認証は従来どおりアダプターが担当します。利用者の入力から接続先、認証情報、任意のフィールドを指定できません。
-- `receiverContract` は受け手が認めた正確な `{ provider, model, field: 'thinking_token_budget', min, max, step }`。正の整数、最小値を基準とする刻みです。例示値を実際のサービスの上限と見なさないでください。対応を確認できない場合は登録しません。
-- この版は1ルート・1モデル、固定の HTTPS 宛先、`@earendil-works/pi-ai` 1.10.0 の `openai-completions` の `streamSimple` そのもの、モデルの `compat.thinkingTokenBudgetField` が `thinking_token_budget`、選択中の思考レベルが `minimal` / `low` / `medium` / `high` のいずれかに限定します。登録時と同じプロファイル・モデルのオブジェクトが必要です。別の世代に切り替えたら契約を確認して再登録してください。既存の一般向け設定画面のルートは対象外です。
-- [DSH の1回限りの prepareCall](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/llm/llm/src/index.ts#L945-L1009) に専用の呼出しだけを対応付けます。プロファイルを変更せず、呼出し専用の `thinkingBudgets` を使います。SDK の最終ペイロードで指定値・宛先・ユーザー文が一致しない場合、出力枠での自動切り詰めも含め送信を拒否します。リダイレクトと同一確認の再利用も認めません。
+- `receiverContract` は受け手が認めた正確な `{ provider, model, field: 'thinking_token_budget', min, max, step }`。正の整数、最小値を基準とする刻みです。任意で利用者に表示できる契約版 `revision: 'v1'` を指定できます。例示値を実サービスの上限と見なさず、対応を確認できない場合は登録しません。外部で同名モデルだけが差し替わった場合を自動検出する機能はありません。
+- この版は1ルート・1モデル、固定の HTTPS 宛先、`@earendil-works/pi-ai` 1.10.0 の `openai-completions` の `streamSimple` そのもの、モデルの `compat.thinkingTokenBudgetField` が `thinking_token_budget` に限定します。思考レベルと送出名は `minimal` / `low` / `medium` / `high` に対応します。設定名を送らないモデルは `compat.supportsReasoningEffort: false` が必要です。別形式の思考欄・中継先指定・サンプリング欄からの予算や出力枠の上書きには対応しません。
+- [公式アダプターの世代判定](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/llm/llm-pi-ai/src/adapter.ts#L338-L352)に合わせて、`profiles()` の Map・プロファイル・piProvider・モデルは同一世代では同じオブジェクトを返してください。契約や世代の変更時には旧登録を解除し、再確認してから新規登録してください。
+- [DSH の1回限りの prepareCall](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/llm/llm/src/index.ts#L945-L1009) に専用の呼出しだけを対応付けます。プロファイルを変更せず、呼出し専用の `thinkingBudgets` を使います。SDK のペイロードと送信直前の JSON 本文の両方で、予算・出力枠・設定名・モデル・ユーザー文を照合します。リダイレクトと同一確認の再利用も認めません。
 
 ## オフライン検証
 
