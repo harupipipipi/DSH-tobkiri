@@ -1,0 +1,12 @@
+{
+  "name": "tobkiri-group-consent-trial",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "In-process synthetic DSH group-consent trial; no deployable service or model connection",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "test": "node --test test/consent.test.mjs",
+    "demo": "node demo.mjs"
+  }
+}
