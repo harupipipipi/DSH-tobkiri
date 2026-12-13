@@ -713,7 +713,7 @@ var copy = {
   recording: "\u9332\u97F3\u4E2D\u3067\u3059\u3002\u6307\u3092\u96E2\u3059\u3068\u505C\u6B62\u3057\u307E\u3059\u3002",
   stopping: "\u9332\u97F3\u3092\u7D42\u4E86\u3057\u3066\u3044\u307E\u3059\u3002",
   recorded: "\u9332\u97F3\u3092\u505C\u6B62\u3057\u307E\u3057\u305F\u3002\u30AB\u30E1\u30E9\u30FB\u30DE\u30A4\u30AF\u3092\u89E3\u653E\u3057\u307E\u3057\u305F\u3002",
-  recognizing: "\u3053\u306E\u7AEF\u672B\u306E SenseVoice \u3067\u8A8D\u8B58\u4E2D\u3067\u3059\u3002",
+  recognizing: "\u7AEF\u672B\u5185\u306E\u6587\u5B57\u8D77\u3053\u3057\u7D50\u679C\u3092\u5F85\u3063\u3066\u3044\u307E\u3059\u3002",
   result: "\u8A8D\u8B58\u7D50\u679C\u3092\u78BA\u8A8D\u3057\u3066\u304F\u3060\u3055\u3044\u3002\u633F\u5165\u5F8C\u3082\u5165\u529B\u6B04\u3067\u7DE8\u96C6\u3067\u304D\u307E\u3059\u3002",
   inserting: "\u5165\u529B\u4F4D\u7F6E\u3092\u78BA\u8A8D\u3057\u3066\u3044\u307E\u3059\u3002"
 };
@@ -794,6 +794,7 @@ function Control({ actions, scope }) {
   );
   const { phase, policy, left, pair } = ui;
   const active = ["align", "armed", "starting", "recording"].includes(phase);
+  const recordingClock = phase === "starting" || phase === "recording";
   return /* @__PURE__ */ import_react.default.createElement(
     "dialog",
     {
@@ -832,14 +833,14 @@ function Control({ actions, scope }) {
         checked: !!ui.local,
         onChange: (e) => show({ ...ui, local: e.target.checked })
       }
-    ), " \u540C\u3058\u7AEF\u672B\u306E DSH \u306B\u76F4\u63A5\u63A5\u7D9A\u3057\u3066\u3044\u307E\u3059\u3002\u8EE2\u9001\u3084\u30C8\u30F3\u30CD\u30EB\u306F\u4F7F\u3063\u3066\u3044\u307E\u305B\u3093\u3002")), policy && phase !== "error" && /* @__PURE__ */ import_react.default.createElement("small", null, "\u7AEF\u672B\u5185 SenseVoice \xB7 ", policy.language, " \xB7 \u9332\u97F3\u306F\u6700\u9577", policy.seconds, "\u79D2"), active && /* @__PURE__ */ import_react.default.createElement(import_react.default.Fragment, null, /* @__PURE__ */ import_react.default.createElement(Guide, { pair }), /* @__PURE__ */ import_react.default.createElement("div", null, "\u30AB\u30E1\u30E9\u4F7F\u7528\u4E2D ", phase === "recording" && "\xB7 \u30DE\u30A4\u30AF\u4F7F\u7528\u4E2D", " ", left !== void 0 && "\xB7 \u6B8B\u308A" + left + "\u79D2")), phase === "recorded" && /* @__PURE__ */ import_react.default.createElement("div", null, "\u300C\u7AEF\u672B\u5185\u3067\u6587\u5B57\u8D77\u3053\u3057\u300D\u3092\u62BC\u3059\u3068\u3001", ui.duration, "\u79D2\u306E\u9332\u97F3\u3092\u30D6\u30E9\u30A6\u30B6\u30FC\u304B\u3089\u540C\u3058\u7AEF\u672B\u306E DSH Host\uFF08", location.host, "\uFF09\u30781\u56DE\u6E21\u3057\u307E\u3059\u3002\u9078\u3079\u308B\u6642\u9593\u306F\u6700\u957720\u79D2\u3067\u3059\u3002"), phase === "result" && /* @__PURE__ */ import_react.default.createElement("output", { style: {
+    ), " \u540C\u3058\u7AEF\u672B\u306E DSH \u306B\u76F4\u63A5\u63A5\u7D9A\u3057\u3066\u3044\u307E\u3059\u3002\u8EE2\u9001\u3084\u30C8\u30F3\u30CD\u30EB\u306F\u4F7F\u3063\u3066\u3044\u307E\u305B\u3093\u3002")), policy && phase !== "error" && /* @__PURE__ */ import_react.default.createElement("small", null, "\u7AEF\u672B\u5185 SenseVoice \xB7 ", policy.language, " \xB7 \u9332\u97F3\u306F\u6700\u9577", policy.seconds, "\u79D2"), active && /* @__PURE__ */ import_react.default.createElement(import_react.default.Fragment, null, /* @__PURE__ */ import_react.default.createElement(Guide, { pair }), /* @__PURE__ */ import_react.default.createElement("div", null, "\u30AB\u30E1\u30E9\u4F7F\u7528\u4E2D ", phase === "recording" && "\xB7 \u30DE\u30A4\u30AF\u4F7F\u7528\u4E2D", " ", left !== void 0 && (recordingClock ? "\xB7 \u9332\u97F3\u4E0A\u9650\u307E\u3067" + Math.min(left, policy.seconds) : "\xB7 \u30AB\u30E1\u30E9\u306F\u6B8B\u308A" + left) + "\u79D2")), phase === "recorded" && /* @__PURE__ */ import_react.default.createElement("div", null, "\u300C\u7AEF\u672B\u5185\u3067\u6587\u5B57\u8D77\u3053\u3057\u300D\u3092\u62BC\u3059\u3068\u3001", ui.duration, "\u79D2\u306E\u9332\u97F3\u3092\u30D6\u30E9\u30A6\u30B6\u30FC\u304B\u3089\u540C\u3058\u7AEF\u672B\u306E DSH Host\uFF08", location.host, "\uFF09\u30781\u56DE\u6E21\u3057\u307E\u3059\u3002\u9078\u3079\u308B\u6642\u9593\u306F\u6700\u957720\u79D2\u3067\u3059\u3002"), phase === "result" && /* @__PURE__ */ import_react.default.createElement("output", { style: {
       whiteSpace: "pre-wrap",
       maxHeight: "25vh",
       overflow: "auto",
       padding: 10,
       borderRadius: 8,
       background: "#8191a720"
-    } }, ui.text), /* @__PURE__ */ import_react.default.createElement("small", null, "\u76EE\u5370\u3092\u898B\u5931\u3063\u305F\u5834\u5408\u3084\u6642\u9593\u5207\u308C\u306F\u7834\u68C4\u3057\u307E\u3059\u3002\u4F1A\u8A71\u306B\u306F\u9001\u4FE1\u3057\u307E\u305B\u3093\u3002"), /* @__PURE__ */ import_react.default.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } }, /* @__PURE__ */ import_react.default.createElement("button", { type: "button", style: button, onClick: close }, "\u9589\u3058\u3066\u7834\u68C4"), [
+    } }, ui.text), /* @__PURE__ */ import_react.default.createElement("small", null, "\u76EE\u5370\u3092\u898B\u5931\u3063\u305F\u5834\u5408\u3084\u6642\u9593\u5207\u308C\u306F\u3001\u3053\u306E\u753B\u9762\u306E\u4FDD\u7559\u5185\u5BB9\u3092\u7834\u68C4\u3057\u307E\u3059\u3002\u4F1A\u8A71\u306B\u306F\u9001\u4FE1\u3057\u307E\u305B\u3093\u3002", ["recorded", "recognizing", "result", "inserting", "error"].includes(phase) && "DSH Host \u306B\u6E21\u3057\u305F\u97F3\u58F0\u306F\u3001\u53D6\u308A\u6D88\u3057\u3066\u3082\u56DE\u53CE\u3067\u304D\u307E\u305B\u3093\u3002"), /* @__PURE__ */ import_react.default.createElement("div", { style: { display: "flex", flexWrap: "wrap", gap: 8 } }, /* @__PURE__ */ import_react.default.createElement("button", { type: "button", style: button, onClick: close }, "\u9589\u3058\u3066\u7834\u68C4"), [
       ["consent", "\u30DE\u30A4\u30AF\u3060\u3051\u8A31\u53EF\u3059\u308B", "microphone"],
       ["ready", "\u30AB\u30E1\u30E9\u3092\u8A31\u53EF\u3057\u3066\u5F85\u6A5F", "cameraOn"],
       ["recorded", "\u7AEF\u672B\u5185\u3067\u6587\u5B57\u8D77\u3053\u3057", "recognize"],

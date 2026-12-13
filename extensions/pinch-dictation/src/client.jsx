@@ -12,7 +12,7 @@ const copy = {
   recording: '録音中です。指を離すと停止します。',
   stopping: '録音を終了しています。',
   recorded: '録音を停止しました。カメラ・マイクを解放しました。',
-  recognizing: 'この端末の SenseVoice で認識中です。',
+  recognizing: '端末内の文字起こし結果を待っています。',
   result: '認識結果を確認してください。挿入後も入力欄で編集できます。',
   inserting: '入力位置を確認しています。',
 }
@@ -66,6 +66,7 @@ function Control({ actions, scope }) {
 
   const { phase, policy, left, pair } = ui
   const active = ['align', 'armed', 'starting', 'recording'].includes(phase)
+  const recordingClock = phase === 'starting' || phase === 'recording'
   return <dialog ref={dialog} aria-label="今回だけのピンチ録音" onCancel={e => { e.preventDefault(); close() }}
     onKeyDown={e => { e.stopPropagation(); if (e.key === 'Escape') { e.preventDefault(); close() } }}
     style={{ color: 'inherit', background: 'var(--dsw-alias-bg-body, Canvas)', border: '1px solid #8191a777',
@@ -82,12 +83,14 @@ function Control({ actions, scope }) {
       {policy && phase !== 'error' && <small>端末内 SenseVoice · {policy.language} · 録音は最長{policy.seconds}秒</small>}
       {active && <>
         <Guide pair={pair}/>
-        <div>カメラ使用中 {phase === 'recording' && '· マイク使用中'} {left !== undefined && '· 残り' + left + '秒'}</div>
+        <div>カメラ使用中 {phase === 'recording' && '· マイク使用中'} {left !== undefined &&
+          (recordingClock ? '· 録音上限まで' + Math.min(left, policy.seconds) : '· カメラは残り' + left) + '秒'}</div>
       </>}
       {phase === 'recorded' && <div>「端末内で文字起こし」を押すと、{ui.duration}秒の録音をブラウザーから同じ端末の DSH Host（{location.host}）へ1回渡します。選べる時間は最長20秒です。</div>}
       {phase === 'result' && <output style={{ whiteSpace: 'pre-wrap', maxHeight: '25vh', overflow: 'auto',
         padding: 10, borderRadius: 8, background: '#8191a720' }}>{ui.text}</output>}
-      <small>目印を見失った場合や時間切れは破棄します。会話には送信しません。</small>
+      <small>目印を見失った場合や時間切れは、この画面の保留内容を破棄します。会話には送信しません。
+        {['recorded', 'recognizing', 'result', 'inserting', 'error'].includes(phase) && 'DSH Host に渡した音声は、取り消しても回収できません。'}</small>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
         <button type="button" style={button} onClick={close}>閉じて破棄</button>
         {[
