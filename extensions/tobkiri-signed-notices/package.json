@@ -1,0 +1,38 @@
+{
+  "name": "dsh-tobkiri-signed-notices",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Owner-selected signed notices for one DSH workspace. No network ingress or Session delivery.",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.cjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml"
+  ],
+  "engines": {
+    "node": ">=24.22.3",
+    "dsh": "0.3.0-rc.1"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  },
+  "dependencies": {
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.1"
+  },
+  "scripts": {
+    "test": "node --test test/receipt.test.mjs",
+    "test:web": "node --test test/web.test.mjs"
+  }
+}
