@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
     const R = require('react'), h = R.createElement;
     const name = 'tobkiri-session-handoff';
     const denied = '宛先または権限を確認できません。対象をこのタブで開き直してください。';
-    const changed = '会話の版、場所、権限または入力欄が変わりました。もう一度選択してください。';
+    const changed = '会話の版、場所、権限または入力欄が変わりました。一覧を更新して選び直してください。';
     const invalid = '通常の文章だけを入力してください。空白のみ・コマンド・会話参照・制御文字は使えません。';
     const existing = '宛先に下書きや添付、送信待ちがあります。上書きしません。';
     const expired = '確認の有効期限が切れました。もう一度内容を確認してください。';
@@ -51,6 +51,7 @@ window.__ModuleLoader__.load({
     // this page. Access, generation, session cut and draft revision must agree.
     function flow(ctx, source, inspect = read) {
       let pending;
+      const generations = new WeakMap();
       const reset = () => { pending = undefined; };
       function current(row) {
         const from = binding(ctx, source, true), to = binding(ctx, row.id, false);
@@ -77,15 +78,29 @@ window.__ModuleLoader__.load({
       }
       return {
         reset,
+        visible(row) {
+          const seen = generations.get(row);
+          return seen?.has(ctx.sessions.binding(source)) && seen.has(ctx.sessions.binding(row.id));
+        },
+        remaining(view) {
+          if (!pending || pending.view !== view) return 0;
+          return Math.max(0, Math.ceil(Math.min(pending.until - performance.now(), pending.wall - Date.now())));
+        },
         async list(signal) {
           reset();
-          check(binding(ctx, source, true));
+          const from = binding(ctx, source, true);
+          check(from);
           const ids = ctx.sessions.list.getSnapshot().ids.filter(id => id !== source &&
             binding(ctx, id, false)).slice(0, 24);
+          const seen = new WeakSet([from, ...ids.map(id => ctx.sessions.binding(id))]);
           const rows = await inspect(source, ids, signal);
           signal.throwIfAborted();
-          check(binding(ctx, source, true));
-          return rows.filter(row => ids.includes(row.id) && binding(ctx, row.id, false)).map(Object.freeze);
+          check(binding(ctx, source, true) === from, changed);
+          return rows.filter(row => ids.includes(row.id) && binding(ctx, row.id, false)).map(row => {
+            check(seen.has(ctx.sessions.binding(row.id)), changed);
+            generations.set(row, seen);
+            return Object.freeze(row);
+          });
         },
         async review(row, text, signal) {
           reset();
@@ -140,6 +155,25 @@ window.__ModuleLoader__.load({
         active.current?.abort(); active.current = null; session.reset();
       }
       R.useEffect(() => stop, [session]);
+      R.useEffect(() => {
+        if (!rows?.length || busy) return;
+        let disposed = false;
+        const refresh = () => {
+          if (disposed || active.current) return;
+          const visible = rows.filter(session.visible);
+          if (visible.length === rows.length) return;
+          show(visible);
+          if (visible.includes(selected)) return;
+          session.reset(); setView(null); pick(null); tell(changed);
+        };
+        const off = ctx.sessions.list.subscribe(refresh);
+        refresh();
+        const timer = view && window.setTimeout(() => {
+          if (disposed || active.current) return;
+          session.reset(); setView(null); tell(expired);
+        }, session.remaining(view));
+        return () => { disposed = true; off(); window.clearTimeout(timer); };
+      }, [ctx, session, rows, selected, view, busy]);
       function cancel() {
         stop(); wait(false); show(null); setView(null); pick(null); write('');
         tell('取り消しました。宛先の入力欄は変更していません。');
@@ -163,6 +197,9 @@ window.__ModuleLoader__.load({
         } catch (error) {
           if (!ctrl.signal.aborted) {
             tell(error instanceof Refusal ? error.message : '確認できません。再操作の前に宛先の入力欄を確認してください。');
+            if (op !== 'list' && selected && error instanceof Refusal && error.message === changed) {
+              show(rows.filter(row => row !== selected));
+            }
             setView(null); pick(null);
           }
         } finally {
