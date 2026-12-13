@@ -17,28 +17,40 @@ window.__ModuleLoader__.load({
     // projection, or access to message content, paths or interaction payloads.
     function timeline(source) {
       let current, revision;
+      const clear = () => { current = undefined; };
       return () => {
         const snap = source.getSnapshot();
-        if (!Number.isSafeInteger(snap.revision)) return;
+        if (!Number.isSafeInteger(snap?.revision) || snap.revision < 0 ||
+            (revision !== undefined && snap.revision < revision)) return clear();
         if (snap.revision === revision) return current;
+        const change = snap.change?.kind;
+        if (!['replace', 'prepend', 'append', 'settle-assistant'].includes(change)) return clear();
         const full = revision === undefined || snap.revision !== revision + 1 ||
-          snap.change.kind === 'replace' || (snap.change.kind === 'prepend' && !current);
+          change === 'replace' || (change === 'prepend' && !current);
         revision = snap.revision;
         if (full) current = undefined;
-        const entries = full ? snap.entries : snap.change.kind === 'append' ? snap.change.entries : [];
+        const entries = full ? snap.entries : change === 'append' ? snap.change.entries : [];
+        if (!Array.isArray(entries)) return clear();
+        let prefix;
         for (const entry of entries) {
           if (entry.type !== 'event') continue;
           const event = entry.event;
           if (event.type !== 'turn/start' && event.type !== 'turn/end') continue;
-          const turn = event.data.turn;
-          if (!Number.isSafeInteger(turn) || turn < 1 || !Number.isSafeInteger(event.seq) || event.seq < 1) {
-            current = undefined;
-            return;
-          }
-          if (event.type === 'turn/start') current = { turn, seq: event.seq };
-          else if (current?.turn === turn && current.seq < event.seq && !current.end) {
+          const turn = event.data?.turn;
+          if (!Number.isSafeInteger(turn) || turn < 1 || !Number.isSafeInteger(event.seq) ||
+              event.seq < 0 || Object.is(event.seq, -0)) return clear();
+          if (event.type === 'turn/start') {
+            const previous = current ?? prefix;
+            if (previous && (previous.end === undefined || previous.end >= event.seq ||
+                turn !== previous.turn + 1)) return clear();
+            current = { turn, seq: event.seq };
+          } else if (current?.turn === turn && current.seq < event.seq && current.end === undefined) {
             current = { ...current, end: event.seq, reason: event.data.reason?.kind };
-          } else current = undefined;
+          } else if (full && !current && !prefix) {
+            // A loaded page can begin with the end of an older turn. It is
+            // never a display target; only a later, ordered start qualifies.
+            prefix = { turn, end: event.seq };
+          } else return clear();
         }
         return current;
       };
@@ -46,9 +58,12 @@ window.__ModuleLoader__.load({
 
     function phase(turn, running, pending, id) {
       if (pending !== undefined) {
-        if (pending?.sessionId !== id || typeof pending.key !== 'string' || !pending.key || !waiting.has(pending.kind) ||
+        if (pending?.sessionId !== id || typeof pending.key !== 'string' || !pending.key.trim() || !waiting.has(pending.kind) ||
             (pending.turn !== undefined && pending.turn !== turn.turn)) return;
         if (turn.end || !running) return '同期中';
+        // Session-scoped requests need not carry a turn. From turn two on,
+        // an older request cannot be attributed to this turn by Session alone.
+        if (turn.turn > 1 && pending.turn === undefined) return '同期中';
         return waiting.get(pending.kind);
       }
       if (turn.end) return running ? '同期中' : ended.get(turn.reason);
@@ -56,27 +71,38 @@ window.__ModuleLoader__.load({
     }
 
     function bind(ctx, id) {
+      if (typeof id !== 'string' || !id.trim()) return;
       const live = ctx.sessions.binding(id);
       if (!live || live.sessionId !== id || ctx.remote.$host.isLoopback !== true) return;
-      const connection = ctx.get('connection').state;
+      const { state: connection, generation } = ctx.get('connection');
+      const epoch = generation?.getSnapshot()?.id;
+      const panel = ctx.layout?.panelInfo;
+      if (!Number.isSafeInteger(epoch) || epoch < 1 || !panel) return;
       const status = ctx.uiSession.sessionStatus;
       const sessions = ctx.sessions.list, workspaces = ctx.workspaces.list;
       const grants = ['session/list', 'session/follow', 'session/events'].map(a => ctx.remoteAccess.source('session', id, a));
       const readTurn = timeline(live.eventSource);
       let identity;
       function read() {
-        if (connection.getSnapshot() !== 'connected' || grants.some(g => g.getSnapshot() !== true) ||
+        if (connection.getSnapshot() !== 'connected' || generation.getSnapshot()?.id !== epoch ||
+            panel.getSnapshot()?.activePanelId !== null || grants.some(g => g.getSnapshot() !== true) ||
             ctx.sessions.binding(id) !== live) return;
         const list = sessions.getSnapshot(), ws = workspaces.getSnapshot();
         const row = list.byId[id], state = live.session.getSnapshot(), flags = status.getSnapshot().get(id);
         if (list.phase !== 'ready' || ws.phase !== 'ready' || ws.state !== 'idle' || ws.archivedSessionIds.includes(id) ||
-            !list.ids.includes(id) || row?.id !== id || !(row.retainedBy?.mainView > 0) || row.blank !== false ||
+            !list.ids.includes(id) || row?.id !== id || row.retainedBy?.mainView !== 1 || row.blank !== false ||
             row.parentId !== undefined || row.origin !== undefined || row.formatStatus !== 'current' ||
-            state.sessionId !== id || state.removed !== false || state.subagent !== null || state.openState !== 'open') return;
+            state.sessionId !== id || state.blank !== false || state.removed !== false ||
+            state.subagent !== null || state.openState !== 'open') return;
+        // Navigation briefly retains both old and new main views. Don't
+        // follow either until the user explicitly opens a single selection.
+        for (const key in list.byId) {
+          if (key !== id && list.byId[key]?.retainedBy?.mainView > 0) return;
+        }
         const owners = ws.items.filter(w => w.sessionIds.includes(id));
         const workspace = owners[0]?.workspaceId;
         const turn = readTurn();
-        if (!turn || !workspace || owners.length !== 1) return;
+        if (!turn || typeof workspace !== 'string' || !workspace.trim() || owners.length !== 1) return;
         if (identity && (identity.workspace !== workspace || identity.turn !== turn.turn || identity.seq !== turn.seq ||
             (identity.end && (identity.end !== turn.end || identity.reason !== turn.reason)))) return;
         identity = { workspace, ...turn };
@@ -84,7 +110,7 @@ window.__ModuleLoader__.load({
             flags.running !== state.running || state.pendingSubmissions.length || state.awaitingFirstTurn) return '同期中';
         return phase(turn, flags.running, flags.pendingInteraction, id);
       }
-      const sources = new Set([live.session, live.eventSource, sessions, workspaces, status, connection, ...grants]);
+      const sources = new Set([live.session, live.eventSource, sessions, workspaces, status, connection, generation, panel, ...grants]);
       if (!read()) return;
       return {
         read,
@@ -240,7 +266,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'sessions', 'workspaces', 'uiSession', 'uiSession.sessionStatus', 'connection', 'remote', 'remoteAccess'],
+      inject: ['slots', 'layout', 'sessions', 'workspaces', 'uiSession', 'uiSession.sessionStatus', 'connection', 'remote', 'remoteAccess'],
       apply(ctx) {
         function Action({ sessionId }) {
           const handle = React.useRef();

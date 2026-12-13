@@ -29,7 +29,7 @@ function fixture() {
     get title() { assert.fail('title'); }, get cwd() { assert.fail('path'); },
   };
   const session = source({
-    sessionId: id, running: true, pendingSubmissions: [], removed: false, subagent: null, openState: 'open',
+    sessionId: id, running: true, blank: false, pendingSubmissions: [], removed: false, subagent: null, openState: 'open',
   });
   const items = [{ workspaceId: 'ws', sessionIds: [id] }];
   const workspaces = source({ phase: 'ready', state: 'idle', items, archivedSessionIds: [] });
@@ -38,9 +38,12 @@ function fixture() {
   const events = source(windowOf(1, [start, message]));
   const live = { sessionId: id, eventSource: events, session };
   const connection = source('connected');
+  const generation = source({ id: 1, get host() { assert.fail('host metadata'); } });
+  const panel = source({ activePanelId: null });
   const grants = new Map(['session/list', 'session/follow', 'session/events'].map(a => [a, source(true)]));
   const ctx = {
-    get(key) { assert.equal(key, 'connection'); return { state: connection }; },
+    get(key) { assert.equal(key, 'connection'); return { state: connection, generation }; },
+    layout: { panelInfo: panel },
     remote: { $host: { isLoopback: true } },
     remoteAccess: { source(kind, key, name) {
       assert.equal(kind, 'session'); assert.equal(key, id); return grants.get(name);
@@ -49,9 +52,9 @@ function fixture() {
     workspaces: { list: workspaces },
     uiSession: { sessionStatus: status },
   };
-  const observers = () => [status, session, events, connection, list, workspaces, ...grants.values()]
+  const observers = () => [status, session, events, connection, generation, panel, list, workspaces, ...grants.values()]
     .reduce((n, item) => n + item.count(), 0);
-  return { ctx, status, session, row, workspaces, list, events, connection, grants, observers };
+  return { ctx, status, session, row, workspaces, list, events, connection, generation, panel, grants, observers };
 }
 
 test('current session only; pending labels never access request details', () => {
@@ -101,6 +104,59 @@ test('consume appended turn metadata without reading the transcript again', () =
   assert.deepEqual(read(), { turn: 2, seq: 12 });
 });
 
+test('sequence zero may start a turn, but repeated, overlapping or backwards markers cannot select one', () => {
+  const first = entry('turn/start', 0, 1), second = entry('turn/start', 11, 2);
+  assert.deepEqual(api.timeline(source(windowOf(1, [first])))(), { turn: 1, seq: 0 });
+  assert.deepEqual(api.timeline(source(windowOf(1, [end, second])))(), { turn: 2, seq: 11 });
+  for (const markers of [
+    [start, second], [start, start], [start, end, start], [end, entry('turn/start', 9, 1)],
+    [start, end, entry('turn/start', 8, 2)], [end, entry('turn/start', 7, 2)],
+    [start, end, entry('turn/start', 12, 3)], [start, end, end, second],
+  ]) assert.equal(api.timeline(source(windowOf(1, markers)))(), undefined);
+  const events = source(windowOf(5, [start, end, second]));
+  const read = api.timeline(events);
+  assert.deepEqual(read(), { turn: 2, seq: 11 });
+  events.update(windowOf(4, [start, end]));
+  assert.equal(read(), undefined);
+  assert.equal(read(), undefined);
+});
+
+test('a Session-only pending label cannot be carried over to a later turn', () => {
+  const f = fixture();
+  f.events.update(windowOf(2, [start, end, entry('turn/start', 11, 2)]));
+  const set = fields => f.status.update(new Map([[id, { running: true, pendingInteraction: {
+    key: 'k', kind: 'question', sessionId: id, ...fields,
+  } }]]));
+  set({});
+  const current = api.bind(f.ctx, id);
+  assert.equal(current.read(), '同期中');
+  set({ turn: 2 });
+  assert.equal(current.read(), '回答待ち');
+  set({ turn: 1 });
+  assert.equal(current.read(), undefined);
+  set({ turn: 2, key: '  ' });
+  assert.equal(api.bind(f.ctx, id), undefined);
+});
+
+test('do not bind on another panel, an empty selection, or an unknown connection generation', () => {
+  for (const change of [
+    f => f.panel.update({ activePanelId: 'other' }),
+    f => f.panel.update({}),
+    f => f.generation.update(undefined),
+    f => f.generation.update({ id: 0 }),
+    f => f.generation.update({ id: 1.5 }),
+    f => { f.session.getSnapshot().blank = true; },
+    f => { delete f.session.getSnapshot().blank; },
+    f => { f.row.retainedBy.mainView = 2; },
+    f => { f.workspaces.getSnapshot().items[0].workspaceId = '  '; },
+  ]) {
+    const f = fixture();
+    change(f);
+    assert.equal(api.bind(f.ctx, id), undefined);
+    assert.equal(f.observers(), 0);
+  }
+});
+
 test('partial, malformed or mismatched turn markers never reuse stale state', () => {
   for (const entries of [[end], [start, entry('turn/end', 3, 1)], [start, entry('turn/end', 8, 2)],
     [start, entry('turn/end', NaN, 1)], [start, entry('turn/start', 9, -1)]]) {
@@ -134,7 +190,7 @@ test('release is complete and idempotent, including a partially failed subscript
   const f = fixture(), target = api.bind(f.ctx, id);
   let calls = 0;
   const stop = target.watch(() => calls++);
-  assert.equal(f.observers(), 9);
+  assert.equal(f.observers(), 11);
   f.connection.update('disconnected');
   stop(); stop();
   f.connection.update('connected');
@@ -212,6 +268,30 @@ test('an invisible, clipped, or detached child never becomes active', () => {
   }
 });
 
+test('the selected screen and generation stay pinned before first paint and until dismissal', () => {
+  for (const change of [
+    f => f.panel.update({ activePanelId: 'other' }),
+    f => f.generation.update({ id: 2 }),
+    f => f.generation.update(undefined),
+    f => f.session.update({ ...f.session.getSnapshot(), blank: true }),
+    f => f.list.update({ ...f.list.getSnapshot(), ids: [id, 'b'], byId: {
+      [id]: f.row, b: { retainedBy: { mainView: 1 }, get title() { assert.fail('other title'); } },
+    } }),
+  ]) for (const active of [false, true]) {
+    withWindow(({ f, popup, tick, states }) => {
+      tick();
+      if (active) tick();
+      change(f);
+      assert.equal(popup.closed, true);
+      assert.equal(f.observers(), 0);
+      f.panel.update({ activePanelId: null });
+      f.generation.update({ id: 3 });
+      tick();
+      assert.deepEqual(states.map(s => s.phase), active ? ['opening', 'on', 'off'] : ['opening', 'off']);
+    });
+  }
+});
+
 test('hide, browser close, disconnection and the next turn release all observers and never cancel work', () => {
   for (const exit of [
     ({ close }) => close(),
@@ -221,7 +301,7 @@ test('hide, browser close, disconnection and the next turn release all observers
   ]) {
     withWindow(view => {
       view.tick(); view.tick();
-      assert.equal(view.f.observers(), 9);
+      assert.equal(view.f.observers(), 11);
       exit(view);
       assert.deepEqual(view.states.map(s => s.phase), ['opening', 'on', 'off']);
       assert.equal(view.popup.closed, true);
