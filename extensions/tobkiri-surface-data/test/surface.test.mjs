@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { openSurface } from '../src/surface.js'
 import { record } from '../src/record.js'
-import { example } from '../src/example.js'
+import { example, registerProof, proofJson, proofOwner } from '../src/example.js'
 import { apply } from '../index.js'
 
 const raw = readFileSync(new URL('../sample.json', import.meta.url), 'utf8')
@@ -221,4 +221,57 @@ test('Host entry registers nothing; actual client has no tools, script loading, 
   const code = readFileSync(new URL('../src/client.jsx', import.meta.url), 'utf8')
   assert.doesNotMatch(code, /innerHTML|fetch\(|XMLHttpRequest|WebSocket|import\(|eval\(|\.tools\b|\.remote\b|localStorage/)
   assert.match(code, /'sidebar\.right\.pane\.tab'/)
+})
+
+test('registered status is opt-in, scoped to one live binding, observable and read-only', () => {
+  const binding = { sessionId: 'one' }
+  let active = binding, generation = { id: 1 }, entry, calls = 0
+  const ctx = {
+    connection: { isLoopback: true, generation: { getSnapshot: () => generation } },
+    sessions: { binding: () => active },
+    uiSession: { provide(spec) { entry = spec; return () => { entry = undefined } } },
+  }
+  assert.equal(registerProof(ctx, undefined), undefined)
+  const publisher = registerProof(ctx, binding)
+  const source = entry.resolve(binding).props.tobkiriSurfaceProof
+  const current = () => proofOwner(source.getSnapshot(), 'one', generation)
+  const unsubscribe = source.subscribe(() => calls++)
+  assert.equal(current(), undefined)
+  publisher.publish(1)
+  assert.equal(record(proofJson, [], current()).initial.parts[0].current, 1)
+  assert.equal(proofOwner(source.getSnapshot(), 'two', generation), undefined)
+  assert.equal(entry.resolve({ ...binding }).props.tobkiriSurfaceProof.getSnapshot(), null)
+  publisher.publish(2)
+  const result = record(proofJson, ['all'], current())
+  assert.equal(result.initial.code, 'done')
+  assert.deepEqual(result.attempts[0].outcome, { kind: 'unsupported', code: 'read-only' })
+  assert.equal(calls, 2)
+  unsubscribe()
+  for (const args of [[1, 2], [1, 1, 2], [null]]) {
+    publisher.publish(...args)
+    assert.equal(current(), undefined)
+    publisher.publish(1)
+  }
+  const previous = source.getSnapshot()
+  generation = { id: 2 }
+  assert.equal(proofOwner(previous, 'one', generation), undefined)
+  assert.equal(current(), undefined)
+  publisher.dispose()
+  assert.equal(entry, undefined)
+  assert.equal(calls, 2)
+  const next = registerProof(ctx, binding)
+  const other = entry.resolve(binding).props.tobkiriSurfaceProof
+  next.publish(2)
+  active = { ...binding }
+  assert.equal(other.getSnapshot(), null)
+  assert.equal(registerProof(ctx, binding), undefined)
+  next.dispose()
+  const last = registerProof(ctx, active)
+  const bound = entry.resolve(active).props.tobkiriSurfaceProof
+  last.publish(1)
+  assert.equal(bound.getSnapshot().step, 1)
+  last.disable()
+  last.publish(2)
+  assert.equal(bound.getSnapshot(), null)
+  last.dispose()
 })

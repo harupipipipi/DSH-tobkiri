@@ -56,3 +56,63 @@ export function example(phase = 'running', now = Date.now()) {
 function structuredSnapshot(state) {
   return { ...state, attention: state.attention ? { ...state.attention } : null }
 }
+
+// One explicitly installed, display-only fixture per Client. The Slot sees
+// only the observable, never the publisher or a Session/connection object.
+export const noProof = Object.freeze({ getSnapshot: () => null, subscribe: () => () => {} })
+const proofSource = Object.freeze({ id: 'proof.progress', version: 1, target: 'fixture', revision: 1 })
+export const proofJson = JSON.stringify({
+  schema: 'tobkiri.surface/1', renderer: 'standard/1', id: 'proof-status',
+  source: proofSource, parts: [{ kind: 'status' }],
+})
+
+export function registerProof(ctx, binding) {
+  if (!ctx.connection.isLoopback || typeof binding?.sessionId !== 'string' || !binding.sessionId) return
+  const { sessionId } = binding
+  const generation = ctx.connection.generation.getSnapshot()
+  const current = () => ctx.connection.generation.getSnapshot() === generation &&
+    ctx.sessions.binding(sessionId) === binding
+  if (!Number.isSafeInteger(generation?.id) || !current()) return
+  const listeners = new Set()
+  let value = null, disabled = false
+  const source = Object.freeze({
+    getSnapshot: () => !disabled && current() ? value : null,
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn) },
+  })
+  const release = ctx.uiSession.provide({
+    props: ['tobkiriSurfaceProof'],
+    resolve: target => ({ props: { tobkiriSurfaceProof: target === binding ? source : noProof } }),
+  })
+  function update(next) {
+    value = next
+    for (const fn of [...listeners]) fn()
+  }
+  function disable() {
+    if (disabled) return
+    disabled = true
+    update(null)
+  }
+  return {
+    publish(step, version = 1, revision = 1) {
+      if (disabled || !current()) return
+      if ((step !== 1 && step !== 2) || version !== proofSource.version ||
+        revision !== proofSource.revision) return update(null)
+      update(Object.freeze({ sessionId, generation: generation.id, step, version, revision }))
+    },
+    disable,
+    dispose() { disable(); release() },
+  }
+}
+
+export function proofOwner(value, sessionId, generation) {
+  if (!value || !Number.isSafeInteger(generation?.id) || value.generation !== generation.id ||
+    value.sessionId !== sessionId ||
+    value.version !== proofSource.version || value.revision !== proofSource.revision ||
+    (value.step !== 1 && value.step !== 2)) return
+  const state = {
+    source: proofSource, instance: {}, expiresAt: Number.MAX_SAFE_INTEGER,
+    phase: value.step === 1 ? 'running' : 'done', current: value.step, total: 2, elapsed: value.step,
+    detail: '固定の合成データです。', attention: null, options: [], selected: null, actions: [],
+  }
+  return { snapshot: () => state }
+}

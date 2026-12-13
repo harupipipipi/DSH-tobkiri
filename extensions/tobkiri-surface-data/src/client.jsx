@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { openSurface } from './surface.js'
-import { example, phases } from './example.js'
+import { example, phases, noProof, proofJson, proofOwner } from './example.js'
 import sample from '../sample.json'
 import css from './surface.css'
 
@@ -171,9 +171,18 @@ export function apply(ctx) {
   ctx.inject(['connection', 'sidebarRightTabs', 'slots'], scope => {
     if (!scope.connection.isLoopback) return
     const generation = scope.connection.generation
-    function Body({ sessionId, useTabInfo }) {
+    function Body({ sessionId, useTabInfo, tobkiriSurfaceProof = noProof }) {
       const { tab } = useTabInfo()
       const connected = useSyncExternalStore(generation.subscribe, generation.getSnapshot)
+      const proof = useSyncExternalStore(tobkiriSurfaceProof.subscribe, tobkiriSurfaceProof.getSnapshot)
+      const owner = proofOwner(proof, sessionId, connected)
+      if (owner) {
+        const frame = openSurface(proofJson, owner, renderer).view()
+        if (frame.kind === 'ready') return <section className="tbs" aria-label="登録表示の合成見本">
+          <strong>固定の合成データ · 表示のみ</strong>
+          <View frame={frame} visible={tab.visible} />
+        </section>
+      }
       return connected && <Preview key={JSON.stringify([connected.id, sessionId, tab.id])} visible={tab.visible} />
     }
     scope.effect(() => {

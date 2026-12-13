@@ -78,7 +78,8 @@ function validateState(doc, state, lease, now) {
   check(Array.isArray(state.options) && state.options.length <= 20 &&
     state.options.every(o => matches(o, ['id', 'label']) && word(o.id) && label(o.label)) &&
     new Set(state.options.map(o => o.id)).size === state.options.length, 'options')
-  check(state.phase === 'empty' ? !state.options.length && state.selected === null :
+  const noChoices = !state.options.length && !doc.parts.some(part => part.kind === 'choice')
+  check(state.phase === 'empty' || noChoices ? !state.options.length && state.selected === null :
     state.options.some(o => o.id === state.selected), 'options')
   check(Array.isArray(state.actions) && state.actions.length <= 16, 'state')
   for (const part of doc.parts) {

@@ -42,6 +42,12 @@ dsh plugin --profile web add ./tobkiri-surface-data-0.1.0.tgz
 
 注意表示は info、danger、warning、success、neutral と、none または 2.8 秒周期の pulse のみです。非表示・画面外・視差効果を減らす設定ではアニメーションを止めます。意味は色だけではなくラベルでも伝えます。
 
+## 登録型の進捗見本（任意）
+
+通常は未登録です。検証用の信頼済み Client だけが、同じプロファイルで `connection`、`sessions`、`uiSession` を注入し、`tobkiri-surface-data/example` の `registerProof(ctx, binding)` に既に保持している Session の binding を渡せます。1プロファイル1件で、登録元が所有します。`publish(1)` と `publish(2)` は「固定の合成データ」と明記した進捗のみを表示します。操作、任意データの入力、実ジョブへの接続はありません。
+
+空、対象外、未対応版、接続・Session 世代の交替では元の見本のままです。`disable()` は表示を無効にし、`dispose()` は登録を解除します。再登録時は旧登録を解除してください。記録側も同じ `proofJson` と `proofOwner` を使えます。
+
 ## 記録用レンダラー
 
 このディレクトリで以下のように呼び出せます。インストール後の公開モジュール名は tobkiri-surface-data/record です。
