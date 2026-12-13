@@ -26,6 +26,8 @@ window.__ModuleLoader__.load({
       name: base.name, description: base.description, prefix: base.prefix, suffix: base.suffix,
       extra: '', disable: [], skill: '', fileTool: '',
     });
+    const same = (a, b) => !!a && !!b && a.rowId === b.rowId && a.presetId === b.presetId &&
+      typeof a.version === 'string' && a.version === b.version;
     function data({ source, edit }) {
       const { extra, skill, fileTool, ...values } = edit;
       return { origin: source.origin, draft: { ...values,
@@ -66,20 +68,35 @@ window.__ModuleLoader__.load({
       const [problem, warn] = R.useState('');
       const [message, tell] = R.useState('');
       const active = R.useRef(null);
+      const revision = R.useRef(0);
+      const rendered = revision.current;
+      const selected = rows?.find(row => row.rowId === pick);
+      const bound = same(selected, form?.source.origin);
       const base = form?.source.base, edit = form?.edit;
       const dirty = form && JSON.stringify(edit) !== JSON.stringify(fresh(base));
+      function invalidate() {
+        ++revision.current;
+        active.current?.abort(); active.current = null;
+        wait(false); report(null); warn(''); tell('');
+      }
       function replace(value) {
+        invalidate();
         cache.current = value;
-        update(value); report(null); warn(''); tell('');
+        update(value);
       }
       async function act(op) {
-        if (active.current) return;
+        if (active.current || (op !== 'list' && rendered !== revision.current)) return;
+        if ((op === 'test' || op === 'export') && !bound) return;
+        if (op === 'load' && !selected) return;
         if (op === 'load' && dirty && !window.confirm('手元の下書きを破棄して選択した元版を読み込みますか？')) return;
+        const started = ++revision.current;
         const controller = new AbortController();
+        const live = () => !controller.signal.aborted && active.current === controller && started === revision.current;
         active.current = controller; wait(true); warn(''); tell('');
+        if (op === 'list') { show(null); select(''); }
         if (op !== 'export') report(null);
         try {
-          const args = op === 'list' ? {} : op === 'load' ? { rowId: pick } : data(form);
+          const args = op === 'list' ? {} : op === 'load' ? { origin: selected } : data(form);
           if (op === 'export') args.receipt = result.receipt;
           const response = await fetch('/api/tobkiri-preset-check', {
             method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
@@ -87,24 +104,32 @@ window.__ModuleLoader__.load({
             body: JSON.stringify({ op, ...args }), signal: controller.signal,
           });
           const value = await response.json();
-          if (controller.signal.aborted) return;
+          if (!live()) return;
           if (!response.ok || value.error) { warn(value.error || '操作が拒否されました。'); report(null); return; }
-          if (op === 'list') { show(value.rows); select(''); }
-          if (op === 'load') replace({ source: value, edit: fresh(value.base) });
+          if (op === 'list') {
+            show(value.rows);
+            select(value.rows.find(row => same(row, form?.source.origin))?.rowId ?? '');
+          }
+          if (op === 'load') {
+            if (!same(value.origin, selected)) throw Error();
+            replace({ source: value, edit: fresh(value.base) });
+          }
           if (op === 'test') report(value);
           if (op === 'export') {
+            if (!same(value.report?.origin, selected) || value.report.receipt !== result.receipt ||
+              value.report.applied !== false) throw Error();
             download(value.report);
             tell('ダウンロードを要求しました。設定は変更していません。');
           }
         } catch {
-          if (!controller.signal.aborted) { report(null); warn('照合または書き出しに失敗しました。下書きと元定義は変更していません。'); }
+          if (live()) { report(null); warn('照合または書き出しに失敗しました。下書きと元定義は変更していません。'); }
         } finally {
           if (active.current === controller) { wait(false); active.current = null; }
         }
       }
       R.useEffect(() => {
         void act('list');
-        return () => { active.current?.abort(); active.current = null; };
+        return () => { ++revision.current; active.current?.abort(); active.current = null; };
       }, []);
 
       const btn = (title, fn, off = false, primary = false) =>
@@ -121,8 +146,8 @@ window.__ModuleLoader__.load({
         h('p', null, '登録済みのローカル定義を元に、変更案を試します。保存・有効化は行いません。'),
         h('div', { className: 'box' },
           h('div', { className: 'row' },
-            h('select', { 'aria-label': 'プロファイルの定義', value: pick, disabled: busy,
-              onChange: e => select(e.target.value) },
+            h('select', { 'aria-label': 'プロファイルの定義', value: pick, disabled: !rows?.length,
+              onChange: e => { invalidate(); select(e.target.value); } },
             h('option', { value: '' }, 'ローカル定義を選択'),
             ...(rows ?? []).map(row => h('option', { key: row.rowId, value: row.rowId }, row.presetId + ' / ' + row.rowId))),
             btn('読み込む', () => act('load'), !pick), btn('一覧更新', () => act('list'))),
@@ -131,6 +156,8 @@ window.__ModuleLoader__.load({
         form && h('div', null,
           h('div', { className: 'box' },
             h('h3', null, '編集中：', form.source.origin.presetId),
+            rows && !bound && h('p', { role: 'alert' },
+              '一覧の選択と編集中の版が一致しません。下書きは保持しています。元の定義を選び直すか、別の版を読み込んでください。'),
             h('small', null, 'プロファイル直接追加 / ', form.source.origin.rowId, ' / 版 ', h('code', null, form.source.origin.version.slice(0, 16))),
             field('name', labels.name), field('description', labels.description, 2),
             base.prefix === null ? h('p', null, '指示：Persona 行なし') :
@@ -158,13 +185,13 @@ window.__ModuleLoader__.load({
                 h('option', { value: '' }, '指定なし'),
                 ...Object.entries(tools).map(([key, label]) => h('option', { key, value: key }, label)))),
             h('div', { className: 'row' },
-              btn('変更案を検証', () => act('test'), false, true),
+              btn('変更案を検証', () => act('test'), !bound, true),
               btn('草稿を破棄', () => {
                 if (!dirty || window.confirm('この草稿を破棄しますか？')) replace(null);
               })))),
         busy && h('p', { role: 'status' }, '照合中…'),
         problem && h('p', { role: 'alert' }, problem),
-        result && h('div', null, differences(result),
+        bound && result && h('div', null, differences(result),
           result.changes.length > 0 && h('div', null, h('p', null, '元と案の差分を含みます。登録用の設定ファイルではありません。'),
             btn('差分 JSON を書き出す', () => act('export'), false, true))),
         message && h('p', { role: 'status' }, message));

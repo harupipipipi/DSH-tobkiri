@@ -29,15 +29,19 @@ function fixture() {
   const writes = [];
   const trap = () => { writes.push('called'); assert.fail('unexpected mutation'); };
   const ctx = {
-    configEditor: { configuration: () => [row], edit: trap },
+    configEditor: { documentPath: '/synthetic/profile-a/cordis.patch.yml',
+      configuration: () => [{ ...row, inherited: structuredClone(row.inherited) }], edit: trap },
     agentPresets: { list: async () => [current], resolve: async () => current,
       readDocument: async () => doc, register: trap, select: trap },
   };
   return { ctx, row, source, current, doc, writes };
 }
-const load = { op: 'load', rowId: 'owner-row' };
+async function selection(ctx) {
+  const { rows } = await inspect(ctx, { op: 'list' });
+  return { op: 'load', origin: rows[0] };
+}
 async function proposal(ctx) {
-  const { base, origin } = await inspect(ctx, load);
+  const { base, origin } = await inspect(ctx, await selection(ctx));
   const draft = { name: base.name, description: 'After', prefix: 'New instruction',
     suffix: base.suffix, exclude: ['one-extra'], disable: ['edit'] };
   return { op: 'test', origin, draft, probe: { skill: 'one-extra', fileTool: 'applyPatch' } };
@@ -46,8 +50,9 @@ async function proposal(ctx) {
 host('actual preset + child schemas; export is a static review, not a registered definition', async () => {
   const { ctx, row, writes } = fixture();
   const original = structuredClone(row);
-  assert.deepEqual(await inspect(ctx, { op: 'list' }),
-    { rows: [{ rowId: 'owner-row', presetId: 'local-example' }] });
+  const { origin } = await selection(ctx);
+  assert.match(origin.version, /^[a-f0-9]{64}$/);
+  assert.deepEqual(origin, { rowId: 'owner-row', presetId: 'local-example', version: origin.version });
   const body = await proposal(ctx);
   const result = await inspect(ctx, body);
   assert.deepEqual(result.test, { skillExcluded: true, toolDeclared: false });
@@ -73,6 +78,7 @@ host('bundled, overridden, inactive, broken and mismatched rows cannot supply a 
     f => { f.current.broken = 'Unavailable'; },
   ]) {
     const f = fixture();
+    const load = await selection(f.ctx);
     invalidate(f);
     assert.deepEqual(await inspect(f.ctx, { op: 'list' }), { rows: [] });
     await assert.rejects(inspect(f.ctx, load), Refusal);
@@ -80,11 +86,11 @@ host('bundled, overridden, inactive, broken and mismatched rows cannot supply a 
   for (const key of ['name', 'description', 'agentPreset', 'content']) {
     const f = fixture();
     f.doc[key] = 'Different registry version';
-    await assert.rejects(inspect(f.ctx, load), Refusal);
+    await assert.rejects(inspect(f.ctx, await selection(f.ctx)), Refusal);
   }
   const f = fixture();
   f.ctx.agentPresets.resolve = async () => { f.row.inserted = false; return f.current; };
-  await assert.rejects(inspect(f.ctx, load), Refusal);
+  await assert.rejects(inspect(f.ctx, await selection(f.ctx)), Refusal);
 });
 
 host('revalidate on export: stale definition, changed probe, edit and zero-diff remain unexportable', async () => {
@@ -107,8 +113,67 @@ host('revalidate on export: stale definition, changed probe, edit and zero-diff 
   assert.deepEqual(writes, []);
 });
 
+host('identical input cannot carry a receipt across observed row, fiber or profile generations', async () => {
+  for (const change of [
+    f => { f.row.entry = structuredClone(f.row.entry); },
+    f => { f.row.entry.fiber = { state: 2 }; },
+    f => { f.ctx.configEditor.documentPath = '/synthetic/profile-b/cordis.patch.yml'; },
+    async f => {
+      f.row.entry.disabled = true;
+      assert.deepEqual(await inspect(f.ctx, { op: 'list' }), { rows: [] });
+      f.row.entry.disabled = false;
+    },
+    async f => {
+      f.current.broken = 'Unavailable';
+      assert.deepEqual(await inspect(f.ctx, { op: 'list' }), { rows: [] });
+      delete f.current.broken;
+    },
+    async f => {
+      const selected = await selection(f.ctx);
+      f.current.broken = 'Unavailable';
+      await assert.rejects(inspect(f.ctx, selected), /元版/);
+      delete f.current.broken;
+    },
+  ]) {
+    const f = fixture();
+    const load = await selection(f.ctx);
+    const body = await proposal(f.ctx);
+    const { receipt } = await inspect(f.ctx, body);
+    await change(f);
+    await assert.rejects(inspect(f.ctx, load), /元版/);
+    await assert.rejects(inspect(f.ctx, { ...body, op: 'export', receipt }), /元版/);
+    const fresh = await proposal(f.ctx);
+    assert.deepEqual(fresh.draft, body.draft);
+    assert.notEqual(fresh.origin.version, body.origin.version);
+    await assert.rejects(inspect(f.ctx, { ...fresh, op: 'export', receipt }), /再検証/);
+    const next = await inspect(f.ctx, fresh);
+    const out = await inspect(f.ctx, { ...fresh, op: 'export', receipt: next.receipt });
+    assert.equal(out.report.applied, false);
+    assert.doesNotMatch(JSON.stringify(out), /synthetic|cordis\.patch/);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+host('reject replacement during a read, ambiguous ownership and cross-context replay', async () => {
+  const f = fixture(), other = fixture();
+  const load = await selection(f.ctx);
+  const body = await proposal(f.ctx);
+  const { receipt } = await inspect(f.ctx, body);
+  const out = { ...body, op: 'export', receipt };
+  await assert.rejects(inspect(other.ctx, out), /元版/);
+  f.ctx.agentPresets.resolve = async () => { f.row.entry.fiber = { state: 2 }; return f.current; };
+  await assert.rejects(inspect(f.ctx, out), /元版/);
+  await assert.rejects(inspect(f.ctx, load), /元版/);
+  const duplicate = structuredClone(f.row);
+  duplicate.entry.options.id = 'other-row';
+  f.ctx.configEditor.configuration = () => [f.row, duplicate];
+  assert.deepEqual((await inspect(f.ctx, { op: 'list' })).rows, []);
+  assert.deepEqual([...f.writes, ...other.writes], []);
+});
+
 host('exact same-origin POST only; unknown authority and oversized data refused, responses not cached', async () => {
   const { ctx, writes } = fixture();
+  const load = await selection(ctx);
   let route;
   ctx.connection = { fetch: { register(value) { route = value; } } };
   ctx.effect = fn => fn();
@@ -130,7 +195,7 @@ host('exact same-origin POST only; unknown authority and oversized data refused,
   assert.equal((await run(load, {}, '?other=1')).status, 403);
   for (const body of [
     { ...load, approved_by: 'client' }, { ...load, policy: 'new' }, { ...load, plugins: [] },
-    { ...load, rowId: 'a'.repeat(49153) }, { op: 'apply' }, null,
+    { op: 'load', rowId: load.origin.rowId }, { ...load, rowId: 'a'.repeat(49153) }, { op: 'apply' }, null,
   ]) {
     const response = await run(body);
     assert.equal(response.status, 409);
