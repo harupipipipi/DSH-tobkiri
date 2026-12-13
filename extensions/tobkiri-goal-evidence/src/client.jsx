@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { currentEvidence } from './current.js'
 import css from './evidence.css'
 
 const name = 'tobkiri-goal-evidence'
@@ -16,14 +17,31 @@ const errors = {
 const reasons = {
   missing: '項目なし', type: '型が異なります', unreadable: 'JSON を安全に読み取れません',
   'no-version': '対象版が不明です', equal: '完全一致', different: '値が異なります',
-  tool: 'ツールの結果を確認できません', review: '人の確認が必要です',
+  tool: '呼び出し結果を照合できません', review: '確認メモのみ。人の判断待ちです',
+  cancelled: '応答の確定前に中断しました', stale: '検証時の会話や Goal を確認できません',
+  'previous-turn': '最新の試行は別のターンです', 'other-version': '最新の試行は別の入力版です',
+  pilot: '試運転を確認できません', pending: '対象の試行はまだありません',
+  checked: '応答と入力版を照合済み。指定した JSON 条件だけの判定です',
+  undecided: '応答は照合できましたが、条件の判定は見合わせます',
 }
-function Receipt({ item, current }) {
+function CurrentVerdict({ entry, context, hash, pending }) {
+  const result = pending ? null : currentEvidence(entry, context, hash)
+  const status = result?.status ?? 'unknown'
+  return <div aria-live="polite">
+    <div className="tge-row"><strong>{entry.plan.requirement}</strong>
+      <output data-status={status} aria-label="現版の判定">{statuses[status]}</output></div>
+    {result && result.why !== 'pilot' && <small>
+      {result.why === 'unreadable' && '応答は照合済み。'}{reasons[result.why]}
+    </small>}
+  </div>
+}
+function Receipt({ item, current, turn, latest }) {
   const { observation: obs } = item
   const observed = obs.reason === 'count' ? '観測 ' + obs.count + ' 件' :
     obs.reason === 'controls' ? '正例 ' + statuses[obs.positive] + '・反例 ' + statuses[obs.negative] : reasons[obs.reason]
-  const version = item.kind === 'pilot' ? '試運転' : !item.artifactHash ? '版不明' :
-    !current ? '比較前' : current === item.artifactHash ? '同じ版' : '別の版'
+  const version = item.kind === 'pilot' ? '試運転（対象外）' : !item.artifactHash ? '版不明' :
+    item.turn !== turn ? '過去のターン' : !current ? '比較前' : current !== item.artifactHash ?
+      '別の版' : latest ? '同じ版・最新' : '同じ版の過去試行'
   return <details>
     <summary>{version} · {statuses[item.status]} · {observed} · {item.elapsedMs} ms</summary>
     {obs.note && <p>確認メモ：<bdi>{obs.note}</bdi></p>}
@@ -35,7 +53,7 @@ function Receipt({ item, current }) {
       [item.kind === 'pilot' ? '対照の SHA-256' : '対象 SHA-256', item.artifactHash ?? '不明'],
       ['試行 ID', item.attemptId], ['実行ツール', item.tool ?? 'なし'],
       ['呼び出し ID', item.callId ?? '未発行'],
-      ['実行結果', item.invocation === 'ok' ? 'ツール成功' : item.invocation === 'skipped' ? '実行なし' : '未確認'],
+      ['呼び出し', item.invocation === 'ok' ? '応答を照合済み（条件の合否とは別）' : item.invocation === 'skipped' ? '実行なし' : '未確認'],
       ['照合値', item.proof ?? 'なし'], ['記録日時', new Date(item.observedAt).toLocaleString('ja-JP')],
     ].map(([key, value]) => <div key={key}><dt>{key}</dt><dd><bdi>{value}</bdi></dd></div>)}</dl>
   </details>
@@ -91,11 +109,8 @@ function Panel({ context, objective }) {
   const active = useRef()
   const entry = book?.entries.find(e => e.plan.id === selection)
   const plan = entry?.plan
-  const latest = entry?.trials.at(-1)
   const human = plan?.fixture === 'human'
   const pilotOK = human || entry?.pilot?.status === 'pass'
-  const status = error || busy || !pilotOK ? 'unknown' : !latest ? 'not-run' :
-    !hash ? 'unknown' : latest.turn === context.turn && latest.artifactHash === hash ? latest.status : 'not-run'
   useEffect(() => {
     let valid = true
     async function identify() {
@@ -143,6 +158,7 @@ function Panel({ context, objective }) {
     <p className="tge-goal"><bdi>{objective}</bdi></p>
     <p>貼り付けた JSON の指定条件だけを検証します。実操作や見た目の確認、Goal 自体の完了は代行しません。</p>
     <p>入力はローカルで処理します。証跡は同じ会話の現在の Goal 版に限り、一時保持します。</p>
+    {book?.entries.length === 0 && <p>参照できる条件・証跡はありません。再起動前の結果は引き継がれません。</p>}
     {error && <p role="alert">{errors[error] ?? '結果を確認できません。読み直してください。'}</p>}
     <fieldset disabled={busy}>
       <div className="tge-row">
@@ -155,8 +171,7 @@ function Panel({ context, objective }) {
           {book.entries.map(e => <option key={e.plan.id} value={e.plan.id}>{e.plan.id} · {e.plan.requirement}</option>)}
         </select></label>
         <div className="tge-card">
-          <div className="tge-row"><strong>{plan.requirement}</strong>
-            <output data-status={status} aria-label="現版の判定">{statuses[status]}</output></div>
+          <CurrentVerdict entry={entry} context={context} hash={hash} pending={busy || !!error} />
           <p>{methods[plan.fixture]} {!human && <bdi> · {plan.field} = {String(plan.expected)}</bdi>}</p>
           {entry.pilot && <Receipt item={entry.pilot} />}
           {!pilotOK && <p role="alert">試運転を確認できないため未検証です。環境を確認し、新しい条件 ID で試してください。</p>}
@@ -172,7 +187,8 @@ function Panel({ context, objective }) {
             {human ? '確認メモを記録' : 'この版を検証'}</button>
         </div>
         {entry.trials.length > 0 && <div className="tge-card"><strong>試行履歴 · 新しい順</strong>
-          {entry.trials.toReversed().map(item => <Receipt key={item.attemptId} item={item} current={hash} />)}
+          {entry.trials.toReversed().map((item, i) => <Receipt key={item.attemptId} item={item}
+            current={busy || error ? null : hash} turn={context.turn} latest={i === 0} />)}
         </div>}
       </>}
     </fieldset>

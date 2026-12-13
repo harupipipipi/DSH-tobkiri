@@ -4,6 +4,7 @@ import test from 'node:test'
 import { apply } from '../index.js'
 import { criterion, fingerprint, judge, observe, pilot, toolName, version } from '../src/evidence.js'
 import { evidenceService } from '../src/service.js'
+import { currentEvidence } from '../src/current.js'
 
 const count = { id: 'pages', requirement: 'Two chapters', fixture: 'array-count',
   field: 'chapters', expected: 2, limit: 8 }
@@ -48,6 +49,10 @@ function testHost() {
           await assert.rejects(definition.execute({ target: v1 }, exec), /NOT_SELECTED/)
         }
         const value = await definition.execute({}, exec)
+        if (state.mode === 'await-receipt') {
+          state.observed.resolve()
+          await state.barrier
+        }
         if (state.mode === 'unauthorized') await assert.rejects(definition.execute({}, exec), /NOT_SELECTED/)
         if (state.mode === 'altered') value.proof = 'mismatch'
         if (state.mode === 'revise') state.goal.revision++
@@ -225,6 +230,100 @@ test('concurrent submissions cannot skip budget or expose pending records; Goal 
   await assert.rejects(trial(next, v2), /STALE/)
   ref.revision++
   assert.equal((await read()).entries.length, 0)
+})
+
+test('cancellation after local observation cannot leave a positive observation or proof in the book', async () => {
+  const { read, prepare, trial, mutate, state, ref } = testHost()
+  const previous = await trial(await prepare(await read()), v1)
+  const controller = new AbortController()
+  const receipt = Promise.withResolvers()
+  state.observed = Promise.withResolvers()
+  state.barrier = receipt.promise
+  state.mode = 'await-receipt'
+  const running = mutate(previous, { op: 'test', criterionId: count.id, text: v1, review: '' }, controller.signal)
+  await state.observed.promise
+  controller.abort()
+  receipt.resolve()
+  await assert.rejects(running, /abort/i)
+  const book = await read()
+  assert.equal(book.entries[0].trials.length, 2)
+  assert.equal(last(book).status, 'unknown')
+  assert.equal(last(book).invocation, 'unverified')
+  assert.deepEqual({ observation: last(book).observation, proofRetained: last(book).proof !== null },
+    { observation: { verdict: 'unknown', reason: 'cancelled' }, proofRetained: false })
+  assert.deepEqual(currentEvidence(book.entries[0], ref, version(v1)), { status: 'unknown', why: 'cancelled' })
+  assert.equal(judge(ref, book.entries[0].plan, version(v1), last(book)), 'unknown')
+  assert.equal(book.entries[0].trials[0].status, 'pass')
+})
+
+test('the panel compares the latest attempt only; accepted tool output is distinct from the condition result', async () => {
+  const { read, prepare, trial, ref, state } = testHost()
+  const classify = (book, text) => currentEvidence(book.entries[0], ref, version(text))
+  const initial = await prepare(await read())
+  assert.deepEqual(classify(initial, v1), { status: 'not-run', why: 'pending' })
+  const old = await trial(initial, v1)
+  assert.deepEqual(classify(old, v1), { status: 'pass', why: 'checked' })
+  const changed = await trial(old, v2)
+  assert.deepEqual(classify(changed, v1), { status: 'not-run', why: 'other-version' })
+  assert.deepEqual(classify(changed, v2), { status: 'fail', why: 'checked' })
+  const unclear = await trial(changed, '{')
+  assert.equal(last(unclear).invocation, 'ok')
+  assert.deepEqual(classify(unclear, '{'), { status: 'unknown', why: 'unreadable' })
+  const repaired = await trial(unclear, v3)
+  assert.deepEqual(classify(repaired, ''), { status: 'unknown', why: 'no-version' })
+  assert.equal(classify(repaired, v3).status, 'pass')
+  for (const patch of [{ callId: null }, { attemptId: null }, { proof: null }, { invocation: 'unverified' },
+    { sessionId: 'another' }, { goalId: 'another' }, { revision: 999 }, { kind: 'pilot' },
+    { observation: { verdict: 'unknown', reason: 'tool' } }]) {
+    const incomplete = structuredClone(repaired)
+    Object.assign(last(incomplete), patch)
+    assert.equal(classify(incomplete, v3).status, 'unknown')
+  }
+  state.mode = 'denied'
+  assert.deepEqual(classify(await trial(repaired, v3), v3), { status: 'unknown', why: 'tool' })
+})
+
+test('interrupted pilot and superseded turn leave no certifying receipt even after a re-read', async () => {
+  for (const isPilot of [true, false]) {
+    const { state, read, prepare, mutate, ref } = testHost()
+    const book = isPilot ? await read() : await prepare(await read())
+    const barrier = Promise.withResolvers()
+    state.observed = Promise.withResolvers()
+    state.barrier = barrier.promise
+    state.mode = 'await-receipt'
+    const running = isPilot ? prepare(book) : mutate(book, { op: 'test', criterionId: count.id, text: v1, review: '' })
+    await state.observed.promise
+    state.boundary.lastTurn++
+    barrier.resolve()
+    await assert.rejects(running, /STALE/)
+    ref.turn++
+    const result = await read()
+    const record = isPilot ? result.entries[0].pilot : last(result)
+    assert.equal(record.status, 'unknown')
+    assert.equal(record.proof, null)
+    assert.equal(record.invocation, 'unverified')
+    assert.deepEqual(record.observation, { verdict: 'unknown', reason: 'stale' })
+    assert.equal(currentEvidence(result.entries[0], ref, version(v1)).why, isPilot ? 'pilot' : 'previous-turn')
+  }
+})
+
+test('human checks remain pending; another turn or a fresh service cannot inherit success', async () => {
+  const { state, read, trial, prepare, ref, agent } = testHost()
+  const passed = await trial(await prepare(await read()), v1)
+  const both = await trial(await prepare(passed, human), v1, human.id, 'Manual check pending')
+  assert.deepEqual(currentEvidence(both.entries[1], ref, version(v1)), { status: 'unknown', why: 'review' })
+  state.boundary.lastTurn++
+  ref.turn++
+  const next = await read()
+  assert.deepEqual(currentEvidence(next.entries[0], ref, version(v1)), { status: 'not-run', why: 'previous-turn' })
+  state.listeners['agent/disposed']({ agent })
+  assert.deepEqual((await read()).entries, [])
+  const fresh = testHost()
+  const book = await fresh.read()
+  assert.deepEqual(book.entries, [])
+  assert.notEqual(book.epoch, passed.epoch)
+  await assert.rejects(fresh.trial(passed, v1), /CONFLICT/)
+  assert.equal(fresh.state.calls.length, 0)
 })
 
 test('authenticated route accepts only same-origin owner POST; no request selects a command or supplies evidence', async () => {

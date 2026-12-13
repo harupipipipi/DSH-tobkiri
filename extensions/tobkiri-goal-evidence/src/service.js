@@ -134,22 +134,37 @@ export function evidenceService(ctx) {
       } else if (artifactHash) {
         const started = performance.now()
         attempt.invocation = 'unverified'
-        await dispatch(agent, attempt, () => {
+        // Local observations are provisional until the tool receipt and the
+        // current Goal/turn have both been checked. Keep the consumed slot,
+        // not a positive result from a withdrawn or superseded request.
+        const candidate = { ...attempt }
+        try {
+          await dispatch(agent, candidate, () => {
+            current()
+            candidate.observation = prepare ? pilot(plan) : observe(plan, request.text)
+            candidate.proof = fingerprint(candidate)
+            return candidate.proof
+          }, signal)
           current()
-          attempt.observation = prepare ? pilot(plan) : observe(plan, request.text)
-          attempt.proof = fingerprint(attempt)
-          return attempt.proof
-        }, signal)
-        attempt.elapsedMs = Math.round((performance.now() - started) * 100) / 100
-        current()
-        if (attempt.invocation !== 'ok' || attempt.proof !== fingerprint(attempt)) {
+        } catch (error) {
+          attempt.observation = { verdict: 'unknown', reason: signal.aborted ? 'cancelled' : 'stale' }
+          throw error
+        } finally {
+          attempt.callId = candidate.callId
+          attempt.elapsedMs = Math.round((performance.now() - started) * 100) / 100
+        }
+        if (candidate.invocation !== 'ok' || candidate.proof !== fingerprint(candidate)) {
           attempt.observation = { verdict: 'unknown', reason: 'tool' }
-          attempt.proof = null
-        } else if (prepare) {
-          attempt.status = isDeepStrictEqual(attempt.observation, {
-            verdict: 'pass', reason: 'controls', positive: 'pass', negative: 'fail',
-          }) ? 'pass' : 'unknown'
-        } else attempt.status = judge(ref, plan, artifactHash, entry.trials.at(-1))
+        } else {
+          attempt.invocation = 'ok'
+          attempt.proof = candidate.proof
+          attempt.observation = candidate.observation
+          if (prepare) {
+            attempt.status = isDeepStrictEqual(attempt.observation, {
+              verdict: 'pass', reason: 'controls', positive: 'pass', negative: 'fail',
+            }) ? 'pass' : 'unknown'
+          } else attempt.status = judge(ref, plan, artifactHash, entry.trials.at(-1))
+        }
       }
       current()
       return snapshot()
