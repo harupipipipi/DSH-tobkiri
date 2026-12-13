@@ -86,10 +86,10 @@
   // interpolated into markup, CSS, attribute values, exceptions or messages.
   function reviewer(rules) {
     const by = id => document.getElementById(id);
-    const choose = by('choose'), picker = by('file'), panel = by('panel');
+    const choose = by('choose'), panel = by('panel');
     const status = by('status'), cancel = by('cancel'), warning = by('warning');
     const list = by('list'), check = by('check'), save = by('save'), consent = by('consent');
-    let review, reading, url, generation = 0;
+    let picker = by('file'), review, reading, url, generation = 0;
     const selected = new Set();
     function forget(message) {
       generation++;
@@ -112,12 +112,19 @@
       if (url) URL.revokeObjectURL(url);
       url = null;
     }
+    function output() {
+      const result = rules.render(review, selected);
+      const name = review.name.normalize('NFKC').toLowerCase() === 'redacted-copy.txt'
+        ? 'redacted-review.txt' : 'redacted-copy.txt';
+      const size = new TextEncoder().encode(result.copy).length;
+      return { ...result, name, summary: result.changes + ' 行を置換 ・ 出力 ' + size + ' バイト ・ 保存名の候補：' + name };
+    }
     function refresh() {
       review.verified = false;
       save.disabled = true;
       consent.checked = false;
-      const { changes, copy } = rules.render(review, selected);
-      by('delta').textContent = changes + ' 行を置換 ・ 出力 ' + new TextEncoder().encode(copy).length + ' バイト';
+      const { changes, summary } = output();
+      by('delta').textContent = summary;
       status.textContent = changes ? '全行を確認し、必要なら追加の行を選んでください。'
         : '候補がなくても安全とは限りません。変更のないファイルは保存できません。';
       check.disabled = consent.disabled = !changes;
@@ -128,6 +135,7 @@
          ' ・ 全 ' + review.size + ' バイト ・ ' + review.rows.length + ' 行 ・ 省略なし' +
         (review.kind === 'txt' ? ' ・ テキスト' : ' ・ ログ／設定：特に注意');
       const fragment = document.createDocumentFragment();
+      review.controls = [];
       review.rows.forEach(({ preview, risk }, i) => {
         const label = document.createElement('label');
         const box = document.createElement('input');
@@ -143,7 +151,7 @@
           label.className = box.checked ? 'masked' : '';
         }
         box.onchange = () => {
-          if (!review || risk) return;
+          if (!review || panel.hidden || risk || box.disabled || list.children[i] !== label) return;
           if (box.checked) selected.add(i);
           else selected.delete(i);
           paint();
@@ -151,6 +159,7 @@
         };
         paint();
         label.append(box, location, line);
+        review.controls.push({ label, box, line });
         fragment.append(label);
       });
       list.replaceChildren(fragment);
@@ -167,14 +176,15 @@
       try {
         const info = rules.metadata(file);
         const buffer = await new Promise((resolve, reject) => {
-          reading = new FileReader();
-          reading.onload = () => resolve(reading.result);
-          reading.onerror = reading.onabort = () => reject(null);
-          reading.readAsArrayBuffer(file);
+          const reader = new FileReader();
+          reading = reader;
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reader.onabort = () => reject(null);
+          reader.readAsArrayBuffer(file);
         });
+        bytes = new Uint8Array(buffer);
         if (current !== generation) return;
         reading = null;
-        bytes = new Uint8Array(buffer);
         if (bytes.length !== info.size) throw null;
         digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
         if (current !== generation) return;
@@ -202,29 +212,61 @@
         digest?.fill(0);
       }
     }
-    choose.onclick = check.onclick = () => { warning.textContent = ''; picker.value = ''; picker.click(); };
-    picker.oncancel = () => forget('選択を取り消し、点検データを破棄しました。');
-    picker.onchange = () => {
-      const file = picker.files.length === 1 ? picker.files[0] : null;
-      picker.value = '';
-      if (!file) return forget('1 件だけ選んでください。');
-      void load(file);
-    };
+    function request(recheck) {
+      if (reading || (recheck ? !review || panel.hidden || check.disabled : review || choose.hidden || choose.disabled)) return;
+      // Retire the previous match before the picker opens, not after hashing.
+      const ticket = ++generation;
+      if (review) review.verified = false;
+      save.disabled = true;
+      warning.textContent = '';
+      // A late native change/cancel must belong to its original picker only.
+      const next = picker.cloneNode(false);
+      next.value = '';
+      picker.replaceWith(next);
+      picker = next;
+      next.oncancel = () => {
+        if (ticket === generation) forget('選択を取り消し、点検データを破棄しました。');
+      };
+      next.onchange = () => {
+        // Even a cancelled picker can deliver a queued selection. Drop the
+        // FileList on that input without looking at it or touching a new one.
+        if (ticket !== generation) { next.value = ''; return; }
+        const file = next.files.length === 1 ? next.files[0] : null;
+        next.value = '';
+        if (!file) return forget('1 件だけ選んでください。');
+        void load(file);
+      };
+      next.click();
+    }
+    choose.onclick = () => request(false);
+    check.onclick = () => request(true);
     consent.onchange = () => { save.disabled = !(review?.verified && consent.checked); };
     save.onclick = () => {
-      if (!review?.verified || !consent.checked || reading) return;
-      const { copy, changes } = rules.render(review, selected);
-      if (!changes) return;
+      if (!review?.verified || !consent.checked || panel.hidden || save.disabled || reading) return;
+      // Consume the match before invoking any download callbacks.
+      review.verified = false;
+      save.disabled = true;
       try {
+        const { copy, changes, name, lines, summary } = output();
+        if (!changes || by('filename').textContent !== review.name || by('delta').textContent !== summary ||
+            lines.length !== list.children.length || !review.controls.every(({ label, box, line }, i) =>
+              list.children[i] === label && label.contains(box) && label.contains(line) &&
+              line.textContent === lines[i] && box.checked === (!!review.rows[i].risk || selected.has(i)))) {
+          forget('プレビューと保存内容が一致しません。ファイルを選び直してください。');
+          return;
+        }
         revoke();
         url = URL.createObjectURL(new Blob([copy], { type: 'text/plain;charset=utf-8' }));
         const link = document.createElement('a');
-        link.download = review.name.toLowerCase() === 'redacted-copy.txt' ? 'redacted-review.txt' : 'redacted-copy.txt';
+        link.download = name;
         link.href = url;
         link.click();
         forget('伏せ字版のダウンロードを要求しました。点検データは破棄しました。');
       } catch { forget('保存を開始できませんでした。点検データは破棄しました。'); }
-      finally { setTimeout(revoke, 0); }
+      finally {
+        const issued = url;
+        setTimeout(() => { if (url === issued) revoke(); }, 0);
+      }
     };
     cancel.onclick = () => { forget('点検を取り消し、データを破棄しました。'); choose.focus(); };
     for (const event of ['dragover', 'drop', 'paste']) document.addEventListener(event, e => {
