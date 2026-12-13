@@ -428,7 +428,7 @@ window.__ModuleLoader__.load({
           : !head ? '設定を取得できません。' : invalid ? '保存した配置を読み取れません。'
           : dirty ? '未保存' : '保存版 ' + draft.base.doc.version;
         return h('dialog', {
-          ref: modal, 'aria-label': '履歴グループ', className: 'tg117',
+          ref: modal, role: 'dialog', 'aria-modal': 'true', 'aria-label': '履歴グループ', className: 'tg117',
           onCancel: e => { e.preventDefault(); if (confirm) ask(null); else if (!busy) close(); },
         },
         h('style', null, styles),
