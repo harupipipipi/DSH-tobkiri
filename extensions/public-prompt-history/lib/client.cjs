@@ -102,8 +102,10 @@
       const selected = op.expected[op.pick - 1];
       check(selected.digest === await digest(key, selected.id, op.view));
     }
+    check(active());
     const db = await openDb();
     try {
+      check(active());
       const value = await new Promise((resolve, reject) => {
         const tx = db.transaction('entries', ['save', 'restore'].includes(op.kind) ? 'readwrite' : 'readonly');
         const table = tx.objectStore('entries');
@@ -185,45 +187,62 @@
       }
       function install(ctx) {
         const resets = new Set(), remote = ctx.remote[namespace];
+        const connection = ctx.connection.generation;
+        // The sidebar may restore the same tab ID with a new lifetime.
+        const tabLives = new WeakMap();
+        let nextLife = 0;
         ctx.on('connection/reset', () => { for (const reset of resets) reset(); });
-        function Page({ sessionId, signal }) {
+        function Page({ sessionId, signal, channel }) {
           const [s, show] = React.useState(initial);
           const [busy, lock] = React.useState(false);
           const epoch = React.useRef(0), running = React.useRef(false);
-          React.useEffect(() => {
+          const live = React.useRef(false);
+          const here = () => live.current && !signal.aborted && connection.getSnapshot()?.id === channel;
+          React.useLayoutEffect(() => {
+            live.current = true;
             function reset() { epoch.current++; running.current = false; show(initial); lock(false); }
             resets.add(reset);
-            return () => { resets.delete(reset); epoch.current++; };
+            return () => { live.current = false; resets.delete(reset); epoch.current++; };
           }, []);
           React.useEffect(() => {
             if (!s.confirm) return;
-            const timer = setTimeout(() => show(v => ({ ...v, confirm: null, notice: '確認期限が切れました。' })),
+            const timer = setTimeout(() => show(v => v.confirm === s.confirm
+              ? { ...v, confirm: null, notice: '確認期限が切れました。' } : v),
               Math.max(0, s.confirm.until - Date.now()));
             return () => clearTimeout(timer);
           }, [s.confirm]);
 
           function change(patch) {
-            if (!running.current) show({ ...s, confirm: null, notice: '', ...patch });
+            if (!running.current && here()) show({ ...s, confirm: null, notice: '', ...patch });
           }
           function review(kind) {
             change({ confirm: { kind, until: Date.now() + 60000, owned: false } });
           }
           async function act(kind, pick = s.pick) {
-            if (running.current || signal.aborted) return;
+            if (running.current || !here()) return;
             const commit = kind === 'save' || kind === 'restore';
             if (commit && (s.confirm?.kind !== kind || (kind === 'save' && !s.confirm.owned))) return;
             const current = ++epoch.current;
-            const mounted = () => !signal.aborted && current === epoch.current;
-            const active = () => mounted() && (!commit || Date.now() < s.confirm.until);
+            const mounted = () => here() && current === epoch.current;
+            const active = () => {
+              const now = Date.now();
+              return mounted() && (!commit || (now >= s.confirm.until - 60000 && now < s.confirm.until));
+            };
             running.current = true;
             lock(true);
             let verified = false;
             try {
               const reply = await remote.scope(sessionId);
               const scopeNow = reply.value;
-              check(active() && reply.ok && scope(scopeNow) && scopeNow
+              check(mounted() && reply.ok && scope(scopeNow) && scopeNow
                 && (!s.bound || (scopeNow.key === s.bound.key && scopeNow.profile === s.bound.profile)));
               verified = true;
+              // The target is still the same. A deadline reached before the
+              // transaction is not a scope change and cannot have written a row.
+              if (!active()) {
+                show({ ...s, confirm: null, notice: '確認期限が切れました。草稿を保持しました。' });
+                return;
+              }
               const result = await transact(scopeNow.key, {
                 kind, pick, expected: s.rows, draft: s.draft, from: s.from, view: s.view,
               }, active);
@@ -264,8 +283,8 @@
             h('p', { role: 'status' }, busy ? '確認中…' : s.notice),
             s.bound && h(React.Fragment, null,
               h('small', null, 'プロファイル：', h('bdi', null, s.bound.profile), ' / 会話：', h('bdi', null, sessionId)),
-              h('h3', null, '保存版 ' + count + ' / ' + limit),
-              count > 0 && h('label', null, '比較する版', h('select', {
+              h('h3', null, s.blocked ? '保存版は未確認です。履歴を再照合してください。' : '保存版 ' + count + ' / ' + limit),
+              !s.blocked && count > 0 && h('label', null, '比較する版', h('select', {
                 disabled: !ready || !!s.confirm, value: s.pick ?? '',
                 onChange: e => act('preview', Number(e.target.value)),
               }, h('option', { disabled: true, value: '' }, '本文を読む版を選択'),
@@ -288,16 +307,25 @@
                   busy || (confirmingSave && !s.confirm.owned), true),
                 button('取り消す', () => change({}), busy))
                 : h(React.Fragment, null,
-                  count > 0 && s.pick !== count && h('small', null, '新規保存の前に最新の v' + count + ' との差分を確認してください。'),
-                  count === limit && h('small', null, '保存上限です。過去の版は自動削除しません。'),
+                  !s.blocked && count > 0 && s.pick !== count && h('small', null, '新規保存の前に最新の v' + count + ' との差分を確認してください。'),
+                  !s.blocked && count === limit && h('small', null, '保存上限です。過去の版は自動削除しません。'),
                   button('保存内容を確認', () => review('save'), !canSave, true),
                   s.view && button('この版の復元を確認', () => review('restore'),
                     !ready || !body(s.draft) || same(s.draft, s.view)))));
         }
         function Tab({ sessionId, useTabInfo }) {
           const { tab } = useTabInfo();
-          return !tab.visible || tab.signal.aborted ? null :
-            h(Page, { key: JSON.stringify([sessionId, tab.id]), sessionId, signal: tab.signal });
+          const channel = React.useSyncExternalStore(React.useCallback(notify => {
+            const off = connection.subscribe(notify);
+            tab.signal.addEventListener('abort', notify, { once: true });
+            return () => { off(); tab.signal.removeEventListener('abort', notify); };
+          }, [tab.signal]), () => tab.signal.aborted ? undefined : connection.getSnapshot()?.id);
+          if (!tab.visible || tab.signal.aborted) return null;
+          if (channel === undefined) return h('p', { role: 'status' },
+            '接続待ちです。保存中だった場合は、再接続後に履歴を確認してください。');
+          if (!tabLives.has(tab.signal)) tabLives.set(tab.signal, ++nextLife);
+          return h(Page, { key: JSON.stringify([sessionId, tab.id, tabLives.get(tab.signal), channel]),
+            sessionId, signal: tab.signal, channel });
         }
         ctx.remoteAccess.whenAccess(namespace + '/scope', function* () {
           const slot = 'sidebar.right.pane.tab';
@@ -309,7 +337,7 @@
       return { inject: ['remote'], async apply(ctx) {
         if (!ctx.remote.$host.isLoopback) return;
         await ctx.remote.$mount(wire);
-        ctx.inject(['remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sidebarRightTabs'], install);
+        ctx.inject(['connection', 'remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sidebarRightTabs'], install);
       } };
     },
   });
