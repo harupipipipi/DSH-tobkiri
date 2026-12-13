@@ -54,7 +54,7 @@
   const status = {
     idle: '開始前。表示枠はありません。',
     wait: '接続を確認中です。',
-    ready: '接続済み。opaque origin（null）を確認しました。',
+    ready: '同梱サンプルの表示枠に接続済み。opaque origin（null）を確認しました。',
     expanded: '枠を拡大し、1回の操作許可を使い切りました。',
     failed: '接続できません。表示枠を破棄しました。',
     expired: '期限切れ。接続を閉じ、表示枠を破棄しました。',
@@ -179,9 +179,11 @@
         '.tk-iso [role=status]{border-inline-start:3px solid #389dbe;padding-inline-start:10px}',
       ].join('');
       function install(ctx) {
+        const generations = ctx.connection.generation;
+        const currentId = () => generations.getSnapshot()?.id;
         const stops = new Set();
         ctx.on('connection/reset', () => { for (const stop of stops) stop(); });
-        function Page({ signal }) {
+        function Page({ signal, generationId }) {
           const [mode, setMode] = React.useState('view');
           const [seconds, setSeconds] = React.useState(45);
           const [phase, setPhase] = React.useState('idle');
@@ -195,6 +197,7 @@
           }, [signal]);
           function toggle() {
             if (running.current) return running.current();
+            if (generationId !== currentId()) return;
             // Only the last measurement, while this pane remains visible.
             // Do not retain the port, frame, mount token or session in the result.
             const started = performance.now();
@@ -231,18 +234,26 @@
               h('select', { value: seconds, disabled: active, onChange: e => setSeconds(Number(e.target.value)) },
                 h('option', { value: 45 }, '45秒'), h('option', { value: 10 }, '10秒'))),
             h('button', { type: 'button', ref: control, onClick: toggle }, active ? '停止して破棄' : '新しい枠で確認'),
-            h('p', { role: 'status' }, status[phase]),
+            h('p', { role: 'status' }, status[phase], phase === 'ready' &&
+              (mode === 'view' ? '表示のみ。拡大は許可していません。' : '拡大は1回だけ許可。拡大の動作は未確認です。')),
             h('div', { ref: host }),
             result && h('p', null, '直前の確認：', result.mode === 'view' ? '表示のみ' : '拡大を1回許可',
               ' / 期限 ', result.seconds, '秒 / 経過 ', result.elapsed, '秒', h('br'),
               result.observed ? 'opaque origin（null）を確認' : '接続は未確認',
-              ' / 拡大 ', result.expanded ? '1回' : '0回', ' / 表示枠は破棄済み'),
+              ' / 拡大 ', result.expanded ? '1回' : '0回', ' / 表示枠は破棄済み',
+              result.mode === 'expandOnce' && !result.expanded && '（拡大の動作は未確認）'),
             h('p', null, 'この確認は、第三者のコードの隔離や Host の保護を保証しません。'));
         }
         function Tab({ sessionId, useTabInfo }) {
           const { tab } = useTabInfo();
-          return !tab.visible || tab.signal.aborted ? null :
-            h(Page, { key: JSON.stringify([sessionId, tab.id]), signal: tab.signal });
+          // reset announces an established connection, not its loss. Unmount
+          // on loss and never reuse a previous generation's result or mode.
+          const id = React.useSyncExternalStore(generations.subscribe, currentId);
+          if (!tab.visible || tab.signal.aborted) return null;
+          if (id === undefined) return h('section', { className: 'tk-iso', 'aria-label': title },
+            h('style', null, css), h('h2', null, title),
+            h('p', { role: 'status' }, 'Host との接続を確認できないため、診断は利用できません。再接続後に改めて開始してください。'));
+          return h(Page, { key: JSON.stringify([sessionId, tab.id, id]), signal: tab.signal, generationId: id });
         }
         const slot = 'sidebar.right.pane.tab';
         ctx.slots.inject(slot, () => ctx.slots.register({ name: slot, key: pkg }, Tab));
@@ -250,7 +261,7 @@
           { id: 'open', order: 172, title: () => title, description: () => '同梱見本の接続・期限・停止を確認' },
         ] });
       }
-      return { inject: ['remote'], apply(ctx) {
+      return { inject: ['remote', 'connection'], apply(ctx) {
         if (ctx.remote.$host.isLoopback && local(location.origin)) ctx.inject(['slots', 'sidebarRightTabs'], install);
       } };
     },

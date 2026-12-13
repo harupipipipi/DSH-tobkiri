@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { getEventListeners } from 'node:events';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { sample, launch } from '../lib/client.cjs';
 
 const origin = 'http://127.0.0.1:8111';
@@ -19,7 +21,7 @@ test('the only sample pins its renderer and style; no URL or Host capabilities',
 
 // Synthetic DOM and clock: only the shipped hello → ready → expand
 // exchange, lifecycle and absence of a handshake are modelled.
-function open(mode = 'view', supported = true) {
+function open(mode = 'view', supported = true, start = launch) {
   const events = [], timers = new Map(), outgoing = [];
   let now = 0, next = 0;
   const frame = {
@@ -39,9 +41,9 @@ function open(mode = 'view', supported = true) {
   const controller = new AbortController();
   const port = {
     closed: false, close() { this.closed = true; },
-    postMessage(item) { outgoing.push(item); },
+    postMessage(item) { outgoing.push(structuredClone(item)); },
   };
-  const stop = launch({ host, signal: controller.signal, mode, seconds: 10, show: e => events.push(e) }, win);
+  const stop = start({ host, signal: controller.signal, mode, seconds: 10, show: e => events.push(e) }, win);
   const mount = frame.srcdoc.match(/data-mount="([0-9a-f]+)"/)?.[1];
   const packet = type => ({ v: 1, mount, type });
   function hello() {
@@ -128,5 +130,119 @@ test('tab removal, page hide and visibility loss each close pending and ready mo
       assert.equal(run.events.at(-1), 'stopped');
       run.empty();
     }
+  }
+});
+
+// Exercise the shipped pane's hooks and keyed remounts using the same fixed
+// DOM as above. No iframe script runs and there is no DSH or network client.
+function panel(mode = 'view') {
+  let ui;
+  const run = open(mode, true, ({ host, signal }, win) => {
+    let factory, tab, reset, generation = { id: 1 };
+    let index, hooks = [], key, unmount, unsubscribe, tree;
+    const listeners = new Set();
+    const doc = win.document;
+    const react = {
+      createElement(type, props, ...children) {
+        if (type === 'div' && props?.ref) props.ref.current = host;
+        return { type, props: props ?? {}, children };
+      },
+      useSyncExternalStore(subscribe, read) { unsubscribe ??= subscribe(render); return read(); },
+      useState(initial) {
+        const i = index++;
+        if (!(i in hooks)) hooks[i] = initial;
+        return [hooks[i], value => { hooks[i] = value; }];
+      },
+      useRef: value => (hooks[index++] ??= { current: value }),
+      useLayoutEffect(effect) { unmount ??= effect(); },
+    };
+    win.__ModuleLoader__ = { load(spec) { factory = spec.factory; } };
+    runInNewContext(readFileSync(new URL('../lib/client.cjs', import.meta.url), 'utf8'), {
+      window: win, document: doc, location: win.location, performance: win.performance,
+    });
+    factory(() => react).apply({
+      remote: { $host: { isLoopback: true } }, inject(_, fn) { fn(this); },
+      connection: { generation: {
+        getSnapshot: () => generation,
+        subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+      } },
+      on(name, fn) { if (name === 'connection/reset') reset = fn; },
+      slots: { inject: (_, fn) => fn(), register: (_, component) => { tab = component; } },
+      sidebarRightTabs: { register() {} },
+    });
+    function render() {
+      const node = tab({ sessionId: 'example', useTabInfo: () => ({ tab: { visible: true, id: 'tab', signal } }) });
+      if (key !== node.props.key) {
+        unmount?.(); unmount = undefined;
+        key = node.props.key; hooks = [];
+      }
+      index = 0;
+      tree = typeof node.type === 'function' ? node.type(node.props) : node;
+      return tree;
+    }
+    const walk = node => node?.type ? [node, ...node.children.flatMap(walk)] : [];
+    const text = node => node?.type === 'style' || typeof node === 'boolean' ? '' :
+      node?.type ? node.children.map(text).join('') : String(node ?? '');
+    const field = type => walk(render()).find(n => n.type === type)?.props;
+    ui = {
+      text: () => text(render()), button: () => field('button'), mode: () => field('select')?.value,
+      status: () => text(walk(render()).find(n => n.props.role === 'status')),
+      change(id) {
+        generation = id === undefined ? undefined : { id };
+        for (const listener of listeners) listener();
+        if (generation) reset();
+      },
+      close() { assert.equal(listeners.size, 1); unmount?.(); unsubscribe?.(); assert.equal(listeners.size, 0); },
+    };
+    if (mode !== 'view') field('select').onChange({ target: { value: mode } });
+    ui.button().onClick();
+    return () => ui.button().onClick();
+  });
+  return { ...run, ...ui };
+}
+
+test('loss before reset removes the previous live result; reconnect needs a new manual check', () => {
+  for (const ready of [true, false]) {
+    const view = panel('expandOnce');
+    if (ready) { view.hello(); view.send('ready'); }
+    assert.match(view.status(), ready ? /接続済み/ : /確認中/);
+    view.change(undefined);
+    assert.doesNotMatch(view.text(), /接続済み|直前の確認/);
+    assert.match(view.status(), /診断は利用できません/);
+    assert.equal(view.button(), undefined);
+    view.empty();
+    view.change(2);
+    assert.match(view.status(), /開始前/);
+    assert.equal(view.mode(), 'view');
+    assert.doesNotMatch(view.text(), /直前の確認/);
+    view.empty();
+    view.close();
+  }
+});
+
+test('a replacement generation cannot display an earlier stopped measurement', () => {
+  const view = panel('expandOnce');
+  view.hello(); view.send('ready'); view.stop();
+  const previous = view.text();
+  assert.match(previous, /直前の確認/);
+  view.change(2);
+  assert.doesNotMatch(view.text(), /直前の確認|opaque origin/);
+  assert.match(view.status(), /開始前/);
+  assert.match(previous, /拡大の動作は未確認/);
+  view.empty();
+  view.close();
+});
+
+test('the status distinguishes display-only, allowed but untested, and observed enlargement', () => {
+  for (const mode of ['view', 'expandOnce']) {
+    const view = panel(mode);
+    view.hello(); view.send('ready');
+    assert.match(view.status(), mode === 'view' ? /拡大は許可していません/ : /拡大の動作は未確認/);
+    if (mode === 'expandOnce') {
+      view.send('expand');
+      assert.match(view.status(), /使い切りました/);
+      assert.doesNotMatch(view.text(), /拡大の動作は未確認/);
+    }
+    view.stop(); view.empty(); view.close();
   }
 });
