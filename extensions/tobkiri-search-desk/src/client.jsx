@@ -73,9 +73,28 @@ function Desk({ api }) {
   }
   useEffect(() => {
     const hide = () => reset()
+    const conceal = () => {
+      if (!document.hidden) return
+      if (active.current) cancel()
+      else choose('')
+    }
     window.addEventListener('pagehide', hide)
-    return () => { active.current = undefined; window.removeEventListener('pagehide', hide) }
+    document.addEventListener('visibilitychange', conceal)
+    return () => {
+      active.current = undefined
+      window.removeEventListener('pagehide', hide)
+      document.removeEventListener('visibilitychange', conceal)
+    }
   }, [])
+  useEffect(() => {
+    if (!preview) return
+    const timer = window.setTimeout(() => {
+      if (active.current !== preview) return
+      cancel()
+      notify(feedback.stale)
+    }, Math.max(0, Math.ceil(preview.expires - performance.now())))
+    return () => window.clearTimeout(timer)
+  }, [preview])
   function reject(reason) {
     reset()
     if (field.current) field.current.value = ''
