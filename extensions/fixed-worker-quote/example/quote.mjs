@@ -25,7 +25,17 @@ if (raw.length !== 4 || raw.some(n => !/^(0|[1-9][0-9]{0,6})$/.test(n))) {
     const [receipt] = session.instance.audit()
     if (receipt) console.log(JSON.stringify(receipt))
     if (result.isError) {
-      console.error('結果なし。再実行はしません。')
+      const { status, dispatched } = receipt ?? {}
+      let message = '試算結果を確認できません。'
+      if (dispatched === false) {
+        message = status === 'approval-cancelled' || status === 'cancelled-before-dispatch'
+          ? '合成Workerに渡す前に取り消されました。' : '今回は合成Workerに渡していません。'
+      } else if (dispatched === true) {
+        if (status === 'authentication-refused') message = '合成Workerが認証を拒否しました。'
+        else if (status === 'cancelled-unknown') message = '受け渡し後に中止の通知を受けました。試算結果は不明です。'
+        else message = '受け渡し後の試算結果は不明です。'
+      }
+      console.error(message + '再実行はしません。')
       process.exitCode = 1
     } else {
       const n = result.value.microUsd
