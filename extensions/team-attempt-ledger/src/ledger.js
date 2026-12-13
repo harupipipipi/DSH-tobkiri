@@ -16,10 +16,25 @@ const spec = z.strictObject({
 const fingerprint = t => digest([1, t.name, t.roles, t.limit])
 const team = spec.extend({ id: uuid, revision: z.literal(1), hash }).refine(t => fingerprint(t) === t.hash)
 const target = z.strictObject({ id: token, revision: positive, ownerId: token })
+const observationMs = 30 * 60 * 1000
 const attempt = z.strictObject({
   id: uuid, host: uuid, created: positive, until: positive, accepted: positive.optional(),
   phase: z.enum(['waiting', 'active', 'lost', 'failed', 'cancelled', 'reported']),
   changed: positive, lostAt: positive.optional(),
+}).refine(a => {
+  const { created, accepted, changed, lostAt, until, phase } = a
+  if (until !== created + observationMs || changed < created) return false
+  if (accepted !== undefined && (accepted < created || accepted >= until || accepted > changed)) return false
+  if (lostAt !== undefined && (lostAt < (accepted ?? created) || lostAt >= until || lostAt > changed)) return false
+  // Only an explicit cancellation can follow loss or expiry. Failure may
+  // precede acceptance, but a result always requires an acceptance record.
+  if (phase === 'cancelled') return true
+  if (changed >= until) return false
+  if (phase === 'lost') return lostAt === changed
+  if (lostAt !== undefined) return false
+  if (phase === 'waiting') return accepted === undefined && changed === created
+  if (phase === 'active') return accepted === changed
+  return phase === 'failed' || accepted !== undefined
 })
 const assignment = z.strictObject({
   id: uuid, task: target, role: label, attempts: z.array(attempt).min(1).max(16),
@@ -30,12 +45,52 @@ const run = z.strictObject({
 })
 const open = a => ['waiting', 'active', 'lost'].includes(a.phase)
 const pending = run => run.assignments.filter(v => open(v.attempts.at(-1))).length
+
+// Schema v1 is append-only. Check references and transition invariants
+// before displaying a book or replacing it. Never repair by deletion.
+function consistent(b) {
+  const ids = new Set(), names = new Set(), definitions = new Map()
+  const latest = new Map(), tasks = new Map()
+  let version = b.teams.length + b.runs.length, count = 0
+  for (const t of b.teams) {
+    if (names.has(t.name) || ids.has(t.id)) return false
+    ids.add(t.id)
+    names.add(t.name)
+    definitions.set(t.id, { team: t, generation: 0, occupied: 0 })
+  }
+  for (const r of b.runs) {
+    const def = definitions.get(r.team), prior = latest.get(r.root)
+    if (!def || ids.has(r.id) || r.generation !== def.generation + 1) return false
+    def.generation = r.generation
+    if (prior && (pending(prior) || (!prior.assignments.length && prior.team === r.team))) return false
+    ids.add(r.id)
+    latest.set(r.root, r)
+    for (const a of r.assignments) {
+      if (ids.has(a.id) || !def.team.roles.includes(a.role) || !a.attempts.length) return false
+      ids.add(a.id)
+      const key = JSON.stringify([r.root, a.task.id])
+      const previous = tasks.get(key)
+      if (previous && (previous.task.revision >= a.task.revision || open(previous.attempts.at(-1)))) return false
+      tasks.set(key, a)
+      for (const [i, trial] of a.attempts.entries()) {
+        count++
+        if (ids.has(trial.id) || count > 512) return false
+        if (i > 0 && !['failed', 'cancelled'].includes(a.attempts[i - 1].phase)) return false
+        ids.add(trial.id)
+        // Each trial creation (including retry), acceptance, loss and
+        // terminal step advanced the durable book version exactly once.
+        version += 1 + Number(!!trial.accepted) + Number(!!trial.lostAt) + Number(!open(trial))
+      }
+    }
+    def.occupied += pending(r)
+    if (def.occupied > def.team.limit) return false
+  }
+  return b.version === version
+}
+
 const book = z.strictObject({
   version: z.number().int().nonnegative(), teams: z.array(team).max(16), runs: z.array(run).max(96),
-}).refine(b => b.runs.every(r => {
-  const def = b.teams.find(t => t.id === r.team)
-  return def && r.assignments.every(a => def.roles.includes(a.role) && !a.attempts.slice(0, -1).some(open))
-}))
+}).refine(consistent)
 export const domain = {
   name: 'tobkiri_team_attempt_ledger', version: 1, layout: 'per-record',
   tables: { books: { valueSchema: book } },
@@ -62,21 +117,39 @@ function source(ctx, sessionId) {
   const session = ctx.sessions.get(sessionId)
   const agent = ctx.agents.get(sessionId)
   const spaces = ctx.workspaceRegistry.list().filter(w => w.sessionIds.includes(sessionId))
-  check(session && session.id === sessionId && agent?.session === session && session.header.origin === undefined
+  check(session && session.id === sessionId && agent?.id === sessionId && agent.session === session
+    && session.header.origin === undefined
     && Number.isSafeInteger(session.header.createdAt) && ctx.subagents.rootOf(agent) === agent
     && spaces.length === 1 && !ctx.workspaceRegistry.archivedSessionIds.includes(sessionId), 'unavailable')
   check(['workspace-write', 'danger-full-access'].includes(ctx.sandboxPolicy.resolve({ session }).mode), 'unavailable')
   const bucket = digest([spaces[0].id, spaces[0].createdAt])
   const root = digest([bucket, sessionId, session.header.createdAt])
   const enabled = ctx.agentTeams.isEnabled(agent)
-  const tasks = enabled ? ctx.agentTeams.listTasks(agent).flatMap(({ id, revision, ownerId, status }) => {
+  const board = enabled ? ctx.agentTeams.listTasks(agent) : []
+  const counts = new Map()
+  for (const { id } of board) counts.set(id, (counts.get(id) ?? 0) + 1)
+  const tasks = board.flatMap(({ id, revision, ownerId, status }) => {
     const parsed = target.safeParse({ id, revision, ownerId })
-    return status === 'in_progress' && parsed.success ? [parsed.data] : []
-  }) : []
-  return { session, root, bucket, tasks, enabled }
+    return counts.get(id) === 1 && status === 'in_progress' && parsed.success ? [parsed.data] : []
+  })
+  return { session, agent, root, bucket, tasks, enabled }
 }
 
 const same = (a, b) => a.id === b.id && a.revision === b.revision && a.ownerId === b.ownerId
+// The official board advances the revision even if both owners share a
+// display name. A stale view must not resurrect a superseded assignment.
+function reconcile(b, live) {
+  const latest = new Map()
+  for (const r of b.runs) {
+    if (r.root !== live.root) continue
+    for (const a of r.assignments) latest.set(a.task.id, a.task)
+  }
+  live.tasks = live.tasks.filter(t => {
+    const previous = latest.get(t.id)
+    return !previous || t.revision > previous.revision || same(t, previous)
+  })
+  return live
+}
 const matches = (live, task) => live.tasks.some(t => same(t, task))
 function reason(live, task, trial) {
   if (!open(trial)) return null
@@ -126,7 +199,7 @@ function transition(b, c, live) {
     // deadline. Only the owner can close it. No dispatch or lease renewal.
     check(slots(b, def.id) < def.limit, 'limit')
     check(b.runs.flatMap(r => r.assignments).reduce((n, a) => n + a.attempts.length, 0) < 512, 'full')
-    return { id: randomUUID(), host: live.stamp, created: now, changed: now, until: now + 1800000, phase: 'waiting' }
+    return { id: randomUUID(), host: live.stamp, created: now, changed: now, until: now + observationMs, phase: 'waiting' }
   }
   if (c.op === 'record') {
     check(matches(live, c.task) && def.roles.includes(c.role))
@@ -136,7 +209,7 @@ function transition(b, c, live) {
         && (same(a.task, c.task) || open(a.attempts.at(-1)))), 'duplicate')
     }
     current.assignments.push({ id: randomUUID(), task: c.task, role: c.role, attempts: [newTrial()] })
-    return
+    return c.task
   }
 
   const item = current.assignments.find(a => a.id === c.assignment)
@@ -146,9 +219,10 @@ function transition(b, c, live) {
     check(['failed', 'cancelled'].includes(last.phase) && matches(live, item.task))
     check(item.attempts.length < 16, 'full')
     item.attempts.push(newTrial())
-    return
+    return item.task
   }
   check(open(last))
+  check(now >= last.changed, 'uncertain')
   if (c.event !== 'cancelled') check(!reason(live, item.task, last), 'uncertain')
   if (c.event === 'accept') {
     check(last.phase === 'waiting')
@@ -160,17 +234,25 @@ function transition(b, c, live) {
     last.phase = c.event
   }
   last.changed = now
+  if (c.event !== 'cancelled') return item.task
 }
 
 // Per Host, serialize even the first insert with durable publication. A
 // rejected or lost reply is never retried. Re-reading reconciles the view.
 export function ledger(ctx, table) {
   const stamps = new WeakMap()
+  // A Session may outlive its root Agent. Retire only the exact published
+  // identity; a delayed disposal of an older Agent must not retire its successor.
+  ctx.on?.('agent/disposed', ({ agent }) => {
+    if (stamps.get(agent.session)?.agent === agent) stamps.delete(agent.session)
+  })
   let lastSeen = 0
   function inspect(id) {
     const live = source(ctx, id)
     const previous = stamps.get(live.session)
-    if (previous?.bucket !== live.bucket) stamps.set(live.session, { bucket: live.bucket, id: randomUUID() })
+    if (previous?.agent !== live.agent || previous.root !== live.root) {
+      stamps.set(live.session, { agent: live.agent, root: live.root, id: randomUUID() })
+    }
     lastSeen = Math.max(lastSeen, Date.now())
     return { ...live, stamp: stamps.get(live.session).id, now: lastSeen }
   }
@@ -179,14 +261,18 @@ export function ledger(ctx, table) {
     check(parsed.success, 'invalid')
     const c = parsed.data
     const live = inspect(c.sessionId)
-    const b = book.parse(table.get(live.bucket) ?? { teams: [], runs: [], version: 0 })
+    const stored = table.get(live.bucket)
+    const b = book.parse(stored === undefined ? { teams: [], runs: [], version: 0 } : stored)
+    reconcile(b, live)
     if (c.op === 'list') return view(b, live)
     check(c.version === b.version && c.stamp === live.stamp)
-    transition(b, c, live)
+    const bound = transition(b, c, live)
     b.version++
     await table.put(live.bucket, book.parse(b))
-    const fresh = inspect(c.sessionId)
-    check(live.stamp === fresh.stamp)
+    // A committed write may race a Team change. Do not confirm it against a
+    // different owner, roll it back or resend it; require an explicit read.
+    const fresh = reconcile(b, inspect(c.sessionId))
+    check(live.stamp === fresh.stamp && (!bound || matches(fresh, bound)))
     return view(b, fresh)
   }
   let tail = Promise.resolve()

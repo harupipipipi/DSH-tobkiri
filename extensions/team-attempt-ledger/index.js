@@ -24,7 +24,7 @@ export async function apply(ctx) {
   const service = ledger(ctx, store.table('books'))
   ctx.effect(() => async () => { await service.drain(); await store.close() })
   // The official Connection bridge admits only the owner to exact routes.
-  // No listener, Agent tool, Team action or prompt service is added.
+  // No separate network listener, Agent tool, Team action or prompt service is added.
   ctx.connection.fetch.register({
     path: '/api/tobkiri-team-ledger/view', methods: ['POST'], requestBody: 'streaming',
     async fetch(request) {

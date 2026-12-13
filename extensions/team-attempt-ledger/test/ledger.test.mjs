@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { domain, ledger } from '../src/ledger.js'
 
@@ -15,10 +16,12 @@ const conflict = message => e => e.message === message
 
 function setup() {
   const rows = new Map()
+  const listeners = new Map()
   const agents = new Map(['a', 'b', 'c'].map(id => [id, root(id)]))
   const spaces = [{ id: 'one', createdAt: 't1', sessionIds: ['a', 'b'] }, { id: 'two', createdAt: 't2', sessionIds: ['c'] }]
   const options = { allowed: true, enabled: true, archived: [], fail: false, tasks: [task(), task('task-2')] }
   const ctx = {
+    on(name, callback) { listeners.set(name, callback) },
     agents, sessions: { get: id => agents.get(id)?.session },
     workspaceRegistry: { list: () => spaces, archivedSessionIds: options.archived },
     sandboxPolicy: { resolve: () => ({ mode: options.allowed ? 'workspace-write' : 'read-only' }) },
@@ -33,6 +36,7 @@ function setup() {
     put: async (key, value) => {
       if (options.fail) throw Error('disk')
       rows.set(key, domain.tables.books.valueSchema.parse(value))
+      options.afterSave?.()
     },
   }
   let service = ledger(ctx, table)
@@ -43,7 +47,8 @@ function setup() {
     const chosen = await act(data, use(data.teams[0]))
     return act(chosen, record(chosen))
   }
-  return { act, list, start, options, agents, rows, restart() { service = ledger(ctx, table) } }
+  return { act, list, start, options, agents, rows, restart() { service = ledger(ctx, table) },
+    dispose(agent) { listeners.get('agent/disposed')?.({ agent }) } }
 }
 
 test('reuse a fixed definition across distinct roots, not across workspaces; record only metadata', async () => {
@@ -182,4 +187,236 @@ test('failed storage acknowledgement, restricted session, wrong root and malform
   delete agents.get('a').session.header.origin
   rows.values().next().value.teams[0].name = 'edited without a new definition'
   await assert.rejects(list(), e => e.name === 'ZodError')
+})
+
+test('same Session and id, replacement root: old acceptance is stale and the slot remains occupied', async () => {
+  const { start, agents, act, list, dispose } = setup()
+  const waiting = await start()
+  const first = agents.get('a')
+  const replacement = { ...first }
+  agents.set('a', replacement)
+  await assert.rejects(act(waiting, step(waiting, 'accept')), conflict('changed'))
+  const fresh = await list()
+  assert.notEqual(fresh.stamp, waiting.stamp)
+  assert.equal(fresh.version, waiting.version)
+  assert.equal(assigned(fresh).reason, 'restart')
+  assert.equal(fresh.teams[0].occupied, 1)
+  await assert.rejects(act(fresh, step(fresh, 'accept')), conflict('uncertain'))
+  dispose(first)
+  assert.equal((await list()).stamp, fresh.stamp, 'a late disposal cannot retire a newer registration')
+  const stopped = await act(fresh, step(fresh, 'cancelled'))
+  const next = await act(stopped, step(stopped, 'retry'))
+  await assert.rejects(act(next, step(waiting, 'accept')), conflict('changed'))
+  assert.equal(last(await act(next, step(next, 'accept'))).phase, 'active')
+})
+
+test('observed disposal retires the exact registration even on object reuse; wrong root ids are unavailable', async () => {
+  const { start, agents, act, list, dispose } = setup()
+  const data = await start()
+  const old = agents.get('a')
+  dispose(old)
+  await assert.rejects(act(data, step(data, 'accept')), conflict('changed'))
+  assert.equal(assigned(await list()).reason, 'restart')
+  agents.set('a', { ...old, id: 'b' })
+  await assert.rejects(list(), conflict('unavailable'))
+})
+
+test('replacement during storage acknowledgement does not acknowledge or retry a committed step', async () => {
+  const { start, agents, act, list, options } = setup()
+  const data = await start()
+  let writes = 0
+  options.afterSave = () => { writes++; agents.set('a', { ...agents.get('a') }) }
+  await assert.rejects(act(data, step(data, 'accept')), conflict('changed'))
+  const restored = await list()
+  assert.equal(restored.version, data.version + 1)
+  assert.equal(last(restored).phase, 'active')
+  assert.equal(assigned(restored).reason, 'restart')
+  await assert.rejects(act(restored, step(restored, 'reported')), conflict('uncertain'))
+  assert.equal(writes, 1)
+})
+
+test('owner changes while awaiting storage never confirm the result against the replacement', async () => {
+  const { start, act, list, options } = setup()
+  const data = await start()
+  const active = await act(data, step(data, 'accept'))
+  let writes = 0
+  options.afterSave = () => { writes++; options.tasks[0] = task('task-1', 'other', 2) }
+  await assert.rejects(act(active, step(active, 'reported')), conflict('changed'))
+  const fresh = await list()
+  assert.equal(writes, 1)
+  assert.equal(fresh.version, active.version + 1)
+  assert.equal(assigned(fresh).current, false)
+  assert.equal(assigned(fresh).task.ownerId, 'member')
+  assert.equal(last(fresh).phase, 'reported')
+  const replacement = await act(fresh, record(fresh))
+  assert.equal(assigned(replacement).task.ownerId, 'other')
+  assert.equal(last(replacement).phase, 'waiting')
+  await assert.rejects(act(replacement, step(active, 'reported')), conflict('changed'))
+})
+
+test('same displayed name never substitutes for owner ID and a newer assignment cannot be rolled back', async () => {
+  const { start, options, act, list } = setup()
+  const named = (owner, revision) => ({ ...task('task-1', owner, revision), ownerName: 'same-name' })
+  options.tasks = [named('member-a', 2)]
+  const first = await start()
+  const accepted = await act(first, step(first, 'accept'))
+  options.tasks = [named('member-b', 2)]
+  const inconsistent = await list()
+  assert.equal(assigned(inconsistent).reason, 'task')
+  assert.deepEqual(inconsistent.tasks, [])
+  await assert.rejects(act(accepted, step(accepted, 'reported')), conflict('uncertain'))
+  const stopped = await act(inconsistent, step(inconsistent, 'cancelled'))
+  await assert.rejects(act(stopped, record(stopped, task('task-1', 'member-b', 2))), conflict('changed'))
+  options.tasks = [named('member-b', 3)]
+  const moved = await list()
+  const current = await act(moved, record(moved))
+  assert.notEqual(assigned(current).id, assigned(first).id)
+  assert(!JSON.stringify(current).includes('same-name'))
+  options.tasks = [named('member-a', 2)]
+  const stale = await list()
+  assert.deepEqual(stale.tasks, [])
+  assert(!run(stale).assignments.some(a => a.current))
+  await assert.rejects(act(stale, step(first, 'retry')), conflict('changed'))
+  assert.equal((await list()).version, current.version)
+})
+
+test('ambiguous live tasks are unavailable even if one or both entries appear to match', async () => {
+  const { start, options, act, list } = setup()
+  const first = await start()
+  for (const other of [task(), task('task-1', 'other', 2)]) {
+    options.tasks = [task(), other, task('task-2')]
+    const view = await list()
+    assert.deepEqual(view.tasks, [task('task-2')])
+    assert.equal(assigned(view).reason, 'task')
+    await assert.rejects(act(first, step(first, 'accept')), conflict('uncertain'))
+  }
+  const stopped = await act(first, step(first, 'cancelled'))
+  assert.equal(stopped.teams[0].occupied, 0)
+})
+
+const schema = domain.tables.books.valueSchema
+const stored = rows => rows.values().next().value
+function rejectEdits(book, edits) {
+  assert.deepEqual(schema.parse(book), book)
+  for (const [name, edit] of Object.entries(edits)) {
+    const damaged = structuredClone(book)
+    edit(damaged)
+    assert.equal(schema.safeParse(damaged).success, false, name)
+  }
+}
+
+test('restore refuses impossible receipts, bad clock order and deadline changes without rewriting the book', async () => {
+  const { start, rows, list, act } = setup()
+  const first = await start()
+  const book = stored(rows)
+  rejectEdits(book, {
+    unacceptedResult(b) { last(b).phase = 'reported'; b.version++ },
+    activeWithoutAcceptance(b) { last(b).phase = 'active' },
+    waitingAfterAcceptance(b) { last(b).accepted = last(b).created; b.version++ },
+    lossWithoutTime(b) { last(b).phase = 'lost' },
+    lossBeforeCreation(b) { last(b).lostAt = last(b).created - 1; last(b).phase = 'lost'; b.version++ },
+    extended(b) { last(b).until++ },
+    changedWaiting(b) { last(b).changed++ },
+    expiredResult(b) {
+      const a = last(b)
+      Object.assign(a, { phase: 'reported', accepted: a.created, changed: a.until })
+      b.version += 2
+    },
+    acceptedAfterEnd(b) {
+      const a = last(b)
+      Object.assign(a, { phase: 'reported', accepted: a.changed + 1 })
+      b.version += 2
+    },
+    failedAfterLoss(b) { last(b).phase = 'failed'; last(b).lostAt = last(b).changed; b.version += 2 },
+    forgedVersion(b) { b.version++ },
+  })
+  last(book).phase = 'reported'
+  book.version++
+  const before = JSON.stringify(book)
+  await assert.rejects(list(), e => e.name === 'ZodError')
+  await assert.rejects(act(first, step(first, 'accept')), e => e.name === 'ZodError')
+  assert.equal(JSON.stringify(stored(rows)), before)
+  rows.set(rows.keys().next().value, null)
+  await assert.rejects(list(), e => e.name === 'ZodError')
+})
+
+test('restore rejects duplicate entity IDs, duplicate definitions, nonsequential runs and retry after a result', async () => {
+  const { start, rows, act, list } = setup()
+  const first = await start(2)
+  let d = await act(first, step(first, 'failed'))
+  for (const ev of ['retry', 'accept', 'reported']) d = await act(d, step(d, ev))
+  d = await act(d, record(d, d.tasks[1]))
+  d = await act(d, step(d, 'cancelled'))
+  const b = await list('b')
+  await act(b, use(b.teams[0]), 'b')
+  const a = book => book.runs[0].assignments[0]
+  const second = book => book.runs[0].assignments[1]
+  rejectEdits(stored(rows), {
+    duplicateTeam(book) { book.teams.push(structuredClone(book.teams[0])); book.version++ },
+    duplicateName(book) { book.teams.push({ ...book.teams[0], id: randomUUID() }); book.version++ },
+    duplicateRun(book) { run(book).id = book.runs[0].id },
+    duplicateAssignment(book) { second(book).id = a(book).id },
+    duplicateAttempt(book) { a(book).attempts[1].id = a(book).attempts[0].id },
+    sameTaskRevision(book) { second(book).task = { ...a(book).task, ownerId: 'other' } },
+    generationGap(book) { run(book).generation++ },
+    generationReuse(book) { run(book).generation-- },
+    retryAfterResult(book) {
+      const trial = a(book).attempts[0]
+      trial.phase = 'reported'; trial.accepted = trial.created; book.version++
+    },
+  })
+})
+
+test('restore enforces occupied slots across roots and forbids a later run hiding an open trial', async () => {
+  const { start, rows, act, list } = setup()
+  await start()
+  const other = await list('b')
+  await act(other, use(other.teams[0]), 'b')
+  rejectEdits(stored(rows), {
+    hidden(book) { run(book).root = book.runs[0].root },
+    overLimit(book) {
+      const a = structuredClone(book.runs[0].assignments[0])
+      a.id = randomUUID()
+      a.attempts[0].id = randomUUID()
+      a.attempts[0].host = other.stamp
+      run(book).assignments.push(a)
+      book.version++
+    },
+  })
+})
+
+test('restore enforces the 512-trial book limit, independently of per-run and per-assignment limits', async () => {
+  const { start, rows } = setup()
+  await start()
+  const book = structuredClone(stored(rows))
+  const sample = assigned(book)
+  const build = (n, count) => ({ ...sample, id: randomUUID(), task: task('task-' + n),
+    attempts: Array.from({ length: count }, () => ({ ...sample.attempts[0], id: randomUUID(), phase: 'failed' })) })
+  run(book).assignments = Array.from({ length: 32 }, (_, i) => build(i + 1, 16))
+  book.version = 2 + 512 * 2
+  rejectEdits(book, {
+    overBudget(b) {
+      b.runs.push({ ...run(b), id: randomUUID(), generation: 2, assignments: [build(33, 1)] })
+      b.version += 3
+    },
+  })
+})
+
+test('recovery keeps expiry nonterminal; cancellation may follow loss and expiry but not a clock rollback', async t => {
+  let now = 1800000000000
+  t.mock.method(Date, 'now', () => now)
+  const { start, rows, list, act, restart } = setup()
+  let d = await start()
+  for (const ev of ['accept', 'lost']) { now += 10; d = await act(d, step(d, ev)) }
+  restart()
+  now -= 15
+  const early = await list()
+  await assert.rejects(act(early, step(early, 'cancelled')), conflict('uncertain'))
+  now += 2000000
+  const expired = await list()
+  assert.equal(expired.teams[0].occupied, 1)
+  const closed = await act(expired, step(expired, 'cancelled'))
+  assert.equal(closed.teams[0].occupied, 0)
+  assert.equal(last(closed).lostAt, last(d).lostAt)
+  assert.deepEqual(schema.parse(stored(rows)), stored(rows))
 })
