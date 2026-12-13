@@ -1,0 +1,38 @@
+{
+  "name": "dsh-tobkiri-retry-audit",
+  "version": "0.1.0",
+  "description": "Read-only replay eligibility diagnostic for one completed DSH step. Never retries or routes requests.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "audit.js",
+    "cordis.patch.yml"
+  ],
+  "engines": {
+    "dsh": "0.3.0-rc.1",
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "test": "node --test test/audit.test.mjs",
+    "test:web": "node test/web.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.62.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.1"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
