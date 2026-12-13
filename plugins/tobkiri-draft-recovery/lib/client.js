@@ -181,19 +181,17 @@ window.__ModuleLoader__.load({
               if (state.draft && state.draft !== saved.text) {
                 message.textContent = '今の入力は退避内容と異なります。上書きしないため、必要な本文は手動で控えてください。';
               }
+              // The mounted editor can be empty even though another tab has
+              // since saved a draft. Never initialize or write the composer.
+              element(actions, 'p', '退避した本文は読み取り専用です。必要な部分を手動でコピーし、ほかのタブの草稿も確認してから貼り付けてください。');
               const stillSaved = () => {
                 const now = backup(key);
-                return now?.text === saved.text && now.at === saved.at;
+                return now?.text === saved.text && now.at === saved.at && now.attachments === saved.attachments;
               };
-              button(actions, '退避した本文を表示', () => reveal(saved.text, '退避した本文'));
-              button(actions, '空の入力欄に戻す', () => {
-                // Keep is an atomic guard in the shell, not just a button state.
-                if (!stillSaved() || !input.canInsertReferences() || input.state.getSnapshot().phase !== 'plain') return refresh();
-                const result = ctx.conversation.input.requestDraftInitialization(binding, {
-                  prompt: saved.text, whenDraftExists: 'keep',
-                });
-                message.textContent = result === 'applied' ? '草稿に戻しました。送信はしていません。' : '入力欄は変更していません。';
-              }).disabled = state.phase !== 'plain' || !!state.draft || attached;
+              button(actions, '退避した本文を表示', () => {
+                if (!stillSaved()) return refresh();
+                reveal(saved.text, '退避した本文');
+              });
               const remove = button(actions, '退避だけを削除', () => {
                 if (remove.textContent !== '削除を確定') { remove.textContent = '削除を確定'; return; }
                 if (!stillSaved()) return refresh();

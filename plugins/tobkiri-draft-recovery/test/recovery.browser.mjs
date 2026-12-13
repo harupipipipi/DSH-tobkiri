@@ -47,6 +47,7 @@ function harness(owner) {
   }
   window.a = session('A');
   window.b = session('B');
+  window.draftInitializations = 0;
   const current = observable();
   window.select = target => current.set({ key: target.sessionId, ctx: target.ctx });
   select(a);
@@ -59,6 +60,7 @@ function harness(owner) {
     conversation: { input: {
       for: ctx => ctx.editor,
       requestDraftInitialization(binding, options) {
+        window.draftInitializations++;
         if (options.whenDraftExists !== 'keep' || current.getSnapshot().ctx !== binding.ctx) throw Error('wrong binding');
         return binding.ctx.editor.requestDraftInitialization(options);
       },
@@ -128,15 +130,22 @@ test('slot crash, explicit rescue, real reload, repeated failure and narrow rese
   assert.deepEqual(await page.evaluate(() => ({ ...localStorage })),
     { 'dsh.conversation.A': 'preserve original draft record', unrelated: 'untouched' });
   await click('草稿の復旧');
+  // A blank local editor does not establish that the shared store is empty.
+  const newer = JSON.stringify({ draft: { text: '架空メモB', references: [] }, view: null, viewRequest: null });
+  await page.evaluate(value => localStorage.setItem('dsh.conversation.A', value), newer);
   await click('退避した本文を表示');
   assert.equal(await page.getByRole('textbox').inputValue(), draft);
-  await click('空の入力欄に戻す');
-  assert.equal(await page.evaluate(() => a.ctx.editor.snapshot.draft), draft);
+  assert.ok(await page.getByRole('textbox').evaluate(node =>
+    node.readOnly && node.selectionStart === 0 && node.selectionEnd === node.value.length));
+  assert.equal(await button('空の入力欄に戻す').count(), 0);
+  assert.equal(await page.evaluate(() => a.ctx.editor.snapshot.draft), '');
   assert.equal(await page.evaluate(() => a.ctx.editor.core.state.phase), 'plain');
   await click('退避だけを削除');
   await click('削除を確定');
   assert.equal(await page.evaluate(() => sessionStorage.length), 0);
-  assert.equal(await page.evaluate(() => a.ctx.editor.snapshot.draft), draft);
+  assert.equal(await page.evaluate(() => a.ctx.editor.snapshot.draft), '');
+  assert.equal(await page.evaluate(() => window.draftInitializations), 0);
+  assert.equal(await page.evaluate(() => localStorage.getItem('dsh.conversation.A')), newer);
 });
 
 test('slow refusal, newer edits, stale settlement and success use current state only', async t => {
@@ -147,7 +156,7 @@ test('slow refusal, newer edits, stale settlement and success use current state 
   await page.evaluate(() => a.ctx.editor.settle(false));
   await click('このタブに本文を退避');
   await page.evaluate(() => { a.ctx.editor.setDraft('A2'); a.ctx.editor.settle(false); });
-  assert.ok(await button('空の入力欄に戻す').isDisabled());
+  assert.equal(await button('空の入力欄に戻す').count(), 0);
   assert.equal(await page.evaluate(() => a.ctx.editor.snapshot.draft), 'A2');
   assert.match(await dialog.innerText(), /今の入力は退避内容と異なります/);
   await click('入力中の本文を表示して手動でコピー');
@@ -174,8 +183,9 @@ test('active Session only, including late failure and a removed binding', async 
   assert.equal(await page.getByRole('textbox').inputValue(), 'B');
   await page.evaluate(() => { select(a); a.ctx.editor.setDraft(''); });
   await click('草稿の復旧');
-  await click('空の入力欄に戻す');
-  assert.deepEqual(await page.evaluate(() => [a.ctx.editor.snapshot.draft, b.ctx.editor.snapshot.draft]), ['A', 'B']);
+  await click('退避した本文を表示');
+  assert.equal(await page.getByRole('textbox').inputValue(), 'A');
+  assert.deepEqual(await page.evaluate(() => [a.ctx.editor.snapshot.draft, b.ctx.editor.snapshot.draft]), ['', 'B']);
   await page.evaluate(() => a.session.set({ removed: true }));
   assert.equal(await page.getByRole('dialog').count(), 0);
   assert.equal(await page.getByRole('button').count(), 0);
@@ -210,7 +220,7 @@ test('non-owner page never gets an escape hatch into stored drafts', async t => 
   assert.equal(await page.getByRole('button').count(), 0);
 });
 
-test('no implicit backup, attachment-only draft blocks restore, diagnostics hide previews', async t => {
+test('no implicit backup, attachments remain untouched, diagnostics hide previews', async t => {
   const { page, click, dialog, button } = await run(t);
   await page.evaluate(() => { a.ctx.editor.setDraft('DRAFT'); report(); });
   await page.evaluate(() => [...document.querySelectorAll('button')].find(b => b.textContent.includes('このタブ')).click());
@@ -223,7 +233,7 @@ test('no implicit backup, attachment-only draft blocks restore, diagnostics hide
     a.ctx.editor.state.set({ ...a.ctx.editor.snapshot, attachmentIds: ['SYNTHETIC'] });
     report();
   });
-  assert.ok(await button('空の入力欄に戻す').isDisabled());
+  assert.equal(await button('空の入力欄に戻す').count(), 0);
   await click('退避した本文を表示');
   await click('診断コードを表示');
   assert.equal(await page.getByRole('textbox').count(), 0);
