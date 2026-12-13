@@ -1,7 +1,8 @@
 import { dirname, join, resolve } from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { readFileSync, writeFileSync, mkdirSync, lstatSync, readdirSync, openSync, closeSync, fstatSync, constants } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, lstatSync, readdirSync, openSync, closeSync, fstatSync, realpathSync, constants } from 'node:fs';
 import { BASE, WEB, THEME, ID, DSH, check, digest, encode, sha } from './artifact.mjs';
 
 const BOOT = '@deepseek-ai/dsh-app-boot';
@@ -16,6 +17,20 @@ const pins = {
   [THEME]: ['5950cfb793d9b922144a4963e88479d733a92d2819ad06b57d371cabc2715173', 'lib/index.js'],
 };
 
+// The installed app imports Boot. The Web bundle inserts and declares
+// ui-theme, so the Loader resolves that row from Web's real manifest.
+// Resolve only these fixed names; never import a second, unverified copy.
+function checkBindings(paths) {
+  for (const [owner, dependency] of [[APP, BOOT], [WEB, THEME]]) {
+    const from = createRequire(join(realpathSync.native(paths[owner]), 'package.json'));
+    // Probe again rather than relying on a cached require.resolve result.
+    const dirs = from.resolve.paths(dependency) ?? [];
+    const nearest = dirs.map(dir => join(dir, dependency))
+      .find(dir => lstatSync(dir, { throwIfNoEntry: false }));
+    check(nearest && realpathSync.native(nearest) === realpathSync.native(paths[dependency]), 'wrong-resolution');
+  }
+}
+
 // Resolve from this CLI's installation only. The candidate cannot choose
 // dependencies, module specifiers or the files inspected here.
 export async function host() {
@@ -28,6 +43,7 @@ export async function host() {
     check(digest(hashes) === pin, 'wrong-installation');
     components[id] = pin;
   }
+  checkBindings(paths);
   const boot = await import('@deepseek-ai/dsh-app-boot');
   const { Config } = await import('@deepseek-ai/dsh-client-ui-theme');
   check(boot.getDshRuntimeVersion() === DSH, 'wrong-installation');
@@ -72,6 +88,7 @@ function locations(home, profile) {
 // Do not follow profile-local redirects or read settings, approvals,
 // conversation state or the home of a pre-existing DSH installation.
 export function verify(runtime, home, profile, bundle) {
+  checkBindings(runtime.paths);
   const { dir, modules, local } = locations(home, profile);
   for (const p of [home, join(home, 'profiles'), dir, modules, local]) directory(p);
   for (const file of [join(home, patch), join(dir, 'compatibility.json'), join(home, '.env')]) {
@@ -117,9 +134,9 @@ export function prepare(runtime, home, profile, bundle) {
   let skipped = false;
   const compose = stack => boot.composeEntries(stack, () => { skipped = true; });
   const expected = compose(layers.slice(0, 2));
-  const targets = expected.filter(row => row.id === 'ui-theme');
-  check(!skipped && targets.length === 1 && targets[0].name === THEME &&
-    targets[0].config === undefined, 'unexpected-composition');
+  const targets = expected.filter(row => row.id === 'ui-theme' || row.name === THEME);
+  check(!skipped && targets.length === 1 && targets[0].id === 'ui-theme' && targets[0].name === THEME &&
+    !targets[0].disabled && targets[0].config === undefined, 'unexpected-composition');
   targets[0].config = bundle.patch[0].config;
   const actual = compose(layers);
   check(!skipped && isDeepStrictEqual(expected, actual), 'unexpected-composition');

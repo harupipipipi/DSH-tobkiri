@@ -39,6 +39,12 @@ node "$TOOL/lanes.mjs" review primary 1.0.0
    primary で採用するには別途 `review primary 2.0.0` から確認し直します。
    旧版へ戻すときは `review primary 1.0.0` からやり直します。`list` は保管状況のみです。
 
+`list` の `inventory-only` は台帳の記録で、ファイルの存在や反映の確認ではありません。
+保管版・選択世代の重複、Profile ごとの版順の矛盾、未解決の前提やスキップ済みの層を含む
+選択記録は、チェックサムが一致しても拒否します。書き込み中の `current` は `busy` として
+旧版を推奨しません。書き込み完了後に改めて照合してください。どの操作でも `activated` は
+`false` で、現在の Web 表示を判定する機能はありません。
+
 ### 実際の表示を確認する
 
 この CLI はプロセスを起動しません。公式 Web を明示的に試す場合だけ、同じ作業ディレクトリで
@@ -77,6 +83,14 @@ test -d "$RUN/profiles/primary" &&
   公式の互換性判定、表示スキーマ、`loadProfileDirectory`、`composeEntries` を使用します。
   公式の対象マニフェスト、パッチ群と一部の入口は固定ハッシュと照合し、
   表示行以外が変わらないことを確認してから台帳を置き換えます。
+  [Web が挿入・宣言するテーマ](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/boot/app-boot/src/profile.ts#L473-L496)
+  は [Loader がそのバンドルを起点に解決](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/boot/app-boot/src/profile-resolution/resolver.ts#L690-L723)
+  します。そこでアプリから見た Boot と Web から見たテーマについて、
+  `createRequire(...).resolve.paths()` の探索順で最初に見つかるパスの実体を確認します。
+  検証したディレクトリと違う場合や、どれを使うか判断できない配置は拒否します。
+  同じ実体へのリンクは許容します。これは保守的な事前検査で、Loader の最終的な解決先や
+  Web への反映を証明するものではありません。実際には使える配置も拒否し得ます。
+  合成結果のテーマ行が無効または重複していれば選択しません。
   [標準の更新と復旧](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/boot/plugin-manager/README.md#L56-L62)
   や互換性の例外は使用しません。
 

@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import {
-  chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
-import { artifact, decode, ID, resolveRequirements, sha, THEME, WEB, Refusal } from '../lib/artifact.mjs';
+import { artifact, BASE, decode, digest, DSH, ID, resolveRequirements, sha, THEME, WEB, Refusal } from '../lib/artifact.mjs';
+import { prepare, verify } from '../lib/host.mjs';
 
 const v1 = '1.0.0', v2 = '2.0.0';
 const fixture = version => JSON.parse(readFileSync(new URL('../examples/' + version + '.json', import.meta.url)));
@@ -85,6 +86,109 @@ test('only exact owner declarations; no executable rows, unsafe tags, other publ
   assert.throws(() => decode(Buffer.from('{"x":1,"x":2}')), Refusal);
   assert.throws(() => decode(Buffer.from([255])), Refusal);
   assert.throws(() => decode(Buffer.alloc(8193)), Refusal);
+});
+
+test('inventory is not activation; reject contradictory receipts even with a matching outer checksum', t => {
+  const { call, root, ledger } = store(t);
+  const data = JSON.parse(ledger()).data;
+  data.bundles = [v1, v2].map(v => artifact(fixture(v)));
+  data.selections = data.bundles.map(({ manifest, pin }, i) => ({
+    profile: first, generation: 'run-00000000-0000-4000-8000-00000000000' + i,
+    revision: i + 1, pin, runtime: DSH, reviewId: digest([i, pin]), components: {},
+    requirement_resolution: resolveRequirements(manifest),
+    permissionDelta: { added: [], removed: [] }, preflight: { entries: 1, target: 'ui-theme', skipped: 0 },
+  }));
+  const save = value => writeFileSync(join(root, 'ledger.json'), JSON.stringify({ data: value, sha256: digest(value) }));
+  save(data);
+  const list = call(['list']);
+  assert.equal(list.status, 'inventory-only');
+  assert.deepEqual(list.selections[0], { profile: first, pin: data.bundles[1].pin });
+  assert.equal(list.selections[1].pin, null);
+  assert.deepEqual(readdirSync(join(root, 'homes')), []);
+  for (const change of [
+    (r, d) => { d.bundles.push(d.bundles[0]); },
+    (r, d) => { r.generation = d.selections[0].generation; },
+    (r, d) => { r.reviewId = d.selections[0].reviewId; },
+    r => { r.revision = 1; },
+    r => { r.status = 'applied'; },
+    r => { r.preflight.skipped = 1; },
+    r => { r.requirement_resolution[0].selected = null; },
+    r => { r.permissionDelta.added = ['unexpected']; },
+  ]) {
+    const invalid = structuredClone(data);
+    change(invalid.selections[1], invalid);
+    save(invalid);
+    const before = ledger();
+    assert.equal(call(['list'], '', 2).code, 'changed-ledger');
+    assert.deepEqual(ledger(), before);
+  }
+});
+
+test('the app and Web importer must resolve the pinned Boot and Theme, not a nested copy', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'lane-bindings-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const app = '@deepseek-ai/dsh', boot = '@deepseek-ai/dsh-app-boot';
+  const paths = {};
+  const bundle = artifact(fixture(v1));
+  // No dependency is executed. Empty files let Node resolve paths from two
+  // importers independently of the packages installed by the test runner.
+  function inert(parent, name, version) {
+    const path = join(parent, 'node_modules', name);
+    mkdirSync(join(path, 'lib'), { recursive: true });
+    writeFileSync(join(path, 'package.json'), JSON.stringify({ name, version, main: 'lib/index.js' }));
+    writeFileSync(join(path, 'lib/index.js'), '');
+    return path;
+  }
+  for (const name of [app, boot, BASE, WEB, THEME]) paths[name] = inert(cwd, name, DSH);
+  let target = { id: 'ui-theme', name: THEME }, duplicate = false;
+  const runtime = {
+    paths, Config: config => Object.fromEntries(Object.entries(config).map(([k, v]) => [k, { get: () => v }])),
+    boot: {
+      evaluatePluginCompatibility() {},
+      initProfile(dir) { mkdirSync(dir, { recursive: true }); },
+      resolveBundleDir(_, name, anchor, dir) { return name === ID ? join(dir, 'node_modules', ID) : paths[name]; },
+      loadProfileDirectory() {
+        return { skippedBundles: [], patches: [], layers: [BASE, WEB, ID].map(packageName =>
+          ({ packageName, patches: packageName === ID ? bundle.patch : [] })) };
+      },
+      composeEntries(layers) {
+        const row = { ...target, ...(layers.length === 3 ? { config: bundle.patch[0].config } : {}) };
+        return duplicate ? [row, { id: 'another-theme', name: THEME }] : [row];
+      },
+    },
+  };
+  const home = join(cwd, 'selected');
+  const previous = process.umask(0o077);
+  try {
+    prepare(runtime, home, first, bundle);
+    for (const [owner, name] of [[WEB, THEME], [app, boot]]) {
+      const nested = inert(paths[owner], name, '0.2.0');
+      assert.throws(() => verify(runtime, home, first, bundle), { message: 'wrong-resolution' });
+      rmSync(nested, { recursive: true, force: true });
+      symlinkSync(paths[name], nested, 'dir');
+      verify(runtime, home, first, bundle);
+    }
+    duplicate = true;
+    assert.throws(() => prepare(runtime, join(cwd, 'duplicate'), first, bundle),
+      { message: 'unexpected-composition' });
+    duplicate = false;
+    target = { ...target, disabled: true };
+    assert.throws(() => prepare(runtime, join(cwd, 'disabled'), first, bundle),
+      { message: 'unexpected-composition' });
+  } finally { process.umask(previous); }
+});
+
+test('a pending writer prevents current from recommending an old home; list stays inventory-only', t => {
+  const { call, retain, choose, root, ledger } = store(t);
+  retain(fixture(v1));
+  const one = choose(first, v1);
+  const before = ledger();
+  mkdirSync(join(root, 'busy'));
+  assert.equal(call(['current', first], '', 2).code, 'busy');
+  assert.equal(call(['list']).status, 'inventory-only');
+  assert.deepEqual(ledger(), before);
+  rmSync(join(root, 'busy'), { recursive: true });
+  assert.deepEqual(call(['current', first]), one);
 });
 
 test('each version keeps exact files; retaining, switching and rolling back never reuse a home', t => {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DSH, Refusal, check, checkVersion, artifact, decode, digest, resolveRequirements } from './artifact.mjs';
@@ -11,17 +11,42 @@ const HOMES = join(ROOT, 'homes');
 const BUSY = join(ROOT, 'busy');
 const generation = /^run-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const profileNames = ['primary', 'preview'];
+const sha256Pattern = /^[a-f0-9]{64}$/;
 
 function read() {
   directory(ROOT);
   directory(HOMES);
   const raw = owned(LEDGER, 2 ** 20);
   const { data, sha256 } = JSON.parse(raw);
-  check(data.format === 1 && sha256 === digest(data) && data.bundles.length <= 24 && data.selections.length <= 64, 'changed-ledger');
-  for (const bundle of data.bundles) check(isDeepStrictEqual(artifact({ manifest: bundle.manifest, patch: bundle.patch }), bundle), 'changed-ledger');
+  check(data.format === 1 && sha256 === digest(data) && Array.isArray(data.bundles) &&
+    Array.isArray(data.selections) && data.bundles.length <= 24 && data.selections.length <= 64, 'changed-ledger');
+  const versions = new Map();
+  for (const bundle of data.bundles) {
+    check(isDeepStrictEqual(artifact({ manifest: bundle.manifest, patch: bundle.patch }), bundle) &&
+      !versions.has(bundle.pin.version), 'changed-ledger');
+    versions.set(bundle.pin.version, bundle);
+  }
+  // A checksum alone does not show that the selected version resolved its
+  // prerequisites or that the recorded preflight succeeded. Never fall back
+  // to an earlier row if the latest one is contradictory.
+  const revisions = new Map(), homes = new Set(), reviews = new Set();
   for (const row of data.selections) {
-    check(profileNames.includes(row.profile) && typeof row.generation === 'string' && generation.test(row.generation) &&
-      data.bundles.some(x => isDeepStrictEqual(x.pin, row.pin)), 'changed-ledger');
+    const { profile, generation: home, reviewId, components } = row;
+    const item = versions.get(row.pin?.version);
+    const revision = (revisions.get(profile) ?? 0) + 1;
+    const entries = row.preflight?.entries;
+    check(item && profileNames.includes(profile) && typeof home === 'string' && generation.test(home) &&
+      !homes.has(home) && typeof reviewId === 'string' && sha256Pattern.test(reviewId) && !reviews.has(reviewId) &&
+      Number.isSafeInteger(entries) && entries > 0, 'changed-ledger');
+    const resolution = resolveRequirements(item.manifest);
+    check(resolution.every(r => r.selected !== null) && isDeepStrictEqual(row, {
+      profile, generation: home, revision, pin: item.pin, runtime: DSH, reviewId, components,
+      requirement_resolution: resolution, permissionDelta: { added: [], removed: [] },
+      preflight: { entries, target: 'ui-theme', skipped: 0 },
+    }), 'changed-ledger');
+    revisions.set(profile, revision);
+    homes.add(home);
+    reviews.add(reviewId);
   }
   return { data, sha256 };
 }
@@ -100,6 +125,7 @@ export async function run(args, readInput) {
     });
   }
   if (command === 'current') {
+    check(!lstatSync(BUSY, { throwIfNoEntry: false }), 'busy');
     const state = read();
     const current = latest(state.data, profile);
     check(current, 'no-selection');
@@ -108,7 +134,8 @@ export async function run(args, readInput) {
     checkCandidate(runtime, item);
     verify(runtime, join(HOMES, current.generation), profile, item);
     check(read().sha256 === state.sha256, 'stale-selection');
-    return { status: 'verified-for-manual-start', ...current, home: join(HOMES, current.generation) };
+    check(!lstatSync(BUSY, { throwIfNoEntry: false }), 'busy');
+    return { ...current, home: join(HOMES, current.generation), status: 'verified-for-manual-start' };
   }
   if (command === 'review') {
     const state = read();
