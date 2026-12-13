@@ -1,9 +1,10 @@
-import React, { useState } from 'react'
+import React, { useRef, useState } from 'react'
 import { latest, modes } from './rules.js'
 import { inspect, load, namespace, preview, save } from './profile.js'
 
 const reasons = new Map([
   ['missing', '未登録または削除済み'], ['broken', '構成エラー'], ['duplicate', 'ID が重複'],
+  ['roster-unavailable', '登録一覧を確認できません'],
   ['restricted', '現在の設定では利用不可'], ['no-inventory', '構成を確認できません'],
   ['unreadable', '登録内容を確認できません'], ['changed', '対象の版または状態が変わりました。選び直してください。'],
   ['invalid-journal', '保存データの形式が不正です。上書きしません。'],
@@ -13,7 +14,7 @@ const reasons = new Map([
   ['limit', '保存上限に達しています。'], ['read-only', '読み取り専用です。'],
   ['write-failed', '保存結果を確認できません。もう一度読み込んでください。'],
   ['no-match', '一致する有効なルールはありません'], ['suggested', '推薦候補が 1 件あります'],
-  ['ambiguous', '複数の候補が一致しました。自動では選びません。'],
+  ['ambiguous', '複数の候補に一致しました。利用できる候補が 1 件でも自動では選びません。'],
   ['unavailable', '候補を利用できません'],
 ])
 const reason = key => reasons.get(key) ?? '読み込みに失敗しました。設定とアクセス権を確認してください。'
@@ -26,6 +27,7 @@ function Condition({ rule }) {
 
 function Result({ result }) {
   return <div role="status">
+    <p>保存済みルールのプレビューです。実際に採用されたプリセットは未確認です。</p>
     <strong>{reason(result.status)}{result.candidate && '：' + result.candidate}</strong>
     {result.matches.map(({ rule, tools, reason: status }) =>
       <div className="prp-item" key={rule.id}>
@@ -40,29 +42,49 @@ function Result({ result }) {
 
 function Editor({ remote, canWrite }) {
   const [state, setState] = useState()
-  const [draft, edit] = useState(empty)
+  const [draft, setDraft] = useState(empty)
   const [sample, setSample] = useState('')
   const [result, show] = useState()
   const [busy, setBusy] = useState(false)
   const [notice, notify] = useState('')
   const writable = canWrite && state?.writable
+  const generation = useRef(0)
+
+  function clearPreview() {
+    generation.current++
+    show(undefined)
+  }
+  function edit(value) {
+    clearPreview()
+    setDraft(value)
+  }
 
   async function run(action) {
     if (busy) return
     setBusy(true)
     notify('')
-    show(undefined)
-    try { await action() }
-    catch (error) { notify(reason(error?.message)) }
+    clearPreview()
+    const turn = generation.current
+    try { await action(() => turn === generation.current) }
+    catch (error) { if (turn === generation.current) notify(reason(error?.message)) }
     finally { setBusy(false) }
   }
 
   function choose(id) {
+    notify('')
     edit({ ...draft, preset: id, pin: '' })
-    if (id) run(async () => {
+    if (id) run(async current => {
       const option = await inspect(remote, state, id)
+      if (!current()) return
       if (option.reason) throw new Error(option.reason)
       edit({ ...draft, preset: id, pin: option.pin })
+    })
+  }
+
+  function checkSample() {
+    return run(async current => {
+      const value = await preview(remote, sample, state)
+      if (current()) show(value)
     })
   }
 
@@ -111,7 +133,7 @@ function Editor({ remote, canWrite }) {
             <span>{rule.enabled ? '有効' : '無効'}</span>
             <button type="button" disabled={!writable} onClick={() => {
               const { enabled, ...value } = rule
-              edit(value); notify(''); show(undefined)
+              edit(value); notify('')
             }}>編集</button>
             {rule.enabled && <button type="button" disabled={!writable} onClick={() => commit(rule, true)}>無効化</button>}
           </div>
@@ -153,11 +175,11 @@ function Editor({ remote, canWrite }) {
         <h3>保存したルールを試す</h3>
         <label>サンプル入力（保存・送信しません）
           <textarea rows={3} maxLength={4096} value={sample} spellCheck={false} autoComplete="off"
-            onChange={e => { setSample(e.target.value); show(undefined) }}/>
+            onChange={e => { setSample(e.target.value); clearPreview(); notify('') }}/>
         </label>
         <div className="prp-row">
           <button type="button" className="prp-primary" disabled={!sample.trim()}
-            onClick={() => run(async () => show(await preview(remote, sample, state)))}>実行せずに確認</button>
+            onClick={checkSample}>実行せずに確認</button>
         </div>
         {result && <Result result={result}/>}
       </section>

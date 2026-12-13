@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Config } from '../index.js'
 import { append, decode, encode, latest, matching } from '../src/rules.js'
 import { inspect, load, namespace, preview, save } from '../src/profile.js'
 import { fixture } from './fixture.js'
@@ -16,6 +15,7 @@ async function create(f, patch) {
 }
 
 test('one profile field holds the journal; no sample, model or capabilities are stored', async () => {
+  const { Config } = await import('../index.js')
   const f = fixture()
   assert.equal(Config({}).journal.get(), '')
   await create(f)
@@ -138,4 +138,102 @@ test('unknown fields, invalid conditions, tampering and grants fail before previ
   for (const input of [null, '!!js', 'c3', 'a'.repeat(196610)]) assert.throws(() => decode(input))
   assert.equal(f.writes.length, 0)
   assert.doesNotMatch(JSON.stringify(f.calls), /forbidden|settings\/update/)
+})
+
+// Preloaded fixture only. The advisory path must never write, choose or run.
+async function sampleHistory(ids = ['chat']) {
+  const f = fixture()
+  const rows = []
+  for (const preset of ids) {
+    rows.push({ ...await draft(f, { preset, id: 'rule-' + rows.length }), enabled: true, version: 1 })
+  }
+  f.revision = 1
+  f.journal = encode(rows)
+  f.calls.length = 0
+  return f
+}
+
+function whileReading(f, change) {
+  let first = true
+  return {
+    settings: f.remote.settings,
+    pluginInventory: f.remote.pluginInventory,
+    agentPresets: {
+      list: f.remote.agentPresets.list,
+      async read(id) {
+        const reply = await f.remote.agentPresets.read(id)
+        if (first) { first = false; change() }
+        return reply
+      },
+    },
+  }
+}
+
+function noEffects(f) {
+  assert.equal(f.writes.length, 0)
+  assert.doesNotMatch(JSON.stringify(f.calls), /最初に開く画面を設計|forbidden|settings\/update/)
+}
+
+test('preview: a rule disabled during a declaration read cannot still be recommended', async () => {
+  const f = await sampleHistory(), state = await load(f.remote)
+  const peer = whileReading(f, () => {
+    f.journal = encode(append(state.history, { ...state.history[0], enabled: false, version: 2 }))
+    f.revision++
+  })
+  await assert.rejects(preview(peer, '最初に開く画面を設計', state), /conflict/)
+  assert.equal((await preview(f.remote, '最初に開く画面を設計')).status, 'no-match')
+  noEffects(f)
+})
+
+test('preview: recheck declaration, inventory and roster before displaying a version', async () => {
+  for (const change of [
+    f => { f.declaration += 'edited' },
+    f => { f.rows = [] },
+    f => { f.presets = [{ id: 'standard', isDefault: true }] },
+  ]) {
+    const f = await sampleHistory()
+    const result = await preview(whileReading(f, () => change(f)), '最初に開く画面を設計')
+    assert.equal(result.status, 'unavailable')
+    assert.equal(result.candidate, null)
+    assert.deepEqual(result.matches[0].tools, [])
+    noEffects(f)
+  }
+})
+
+test('preview: an unavailable roster is not evidence of deletion; a readable empty one is', async () => {
+  const f = await sampleHistory()
+  f.presets = null
+  const unknown = await preview(f.remote, '最初に開く画面を設計')
+  assert.equal(unknown.status, 'unavailable')
+  assert.equal(unknown.matches[0].reason, 'roster-unavailable')
+  f.presets = []
+  assert.equal((await preview(f.remote, '最初に開く画面を設計')).matches[0].reason, 'missing')
+  noEffects(f)
+})
+
+test('preview: a tie, one unresolved competitor and no usable target are not interchangeable', async () => {
+  const f = await sampleHistory(['standard', 'chat'])
+  for (const [size, status] of [[2, 'ambiguous'], [1, 'ambiguous'], [0, 'unavailable']]) {
+    f.presets = f.presets.slice(0, size)
+    const result = await preview(f.remote, '最初に開く画面を設計')
+    assert.equal(result.status, status)
+    assert.equal(result.matches.filter(m => m.reason === 'matched').length, size)
+    assert.equal(result.candidate, null)
+    assert.equal(result.fallback, 'unchanged')
+  }
+  noEffects(f)
+})
+
+test('preview: a shared ID coalesces only when every rule agrees on the observed version', async () => {
+  const f = await sampleHistory(['chat', 'chat'])
+  assert.equal((await preview(f.remote, '最初に開く画面を設計')).candidate, 'chat')
+  const history = decode(f.journal)
+  f.declaration += 'edited'
+  history[1].pin = (await inspect(f.remote, await load(f.remote), 'chat')).pin
+  f.journal = encode(history)
+  const result = await preview(f.remote, '最初に開く画面を設計')
+  assert.deepEqual(result.matches.map(m => m.reason), ['changed', 'matched'])
+  assert.equal(result.status, 'unavailable')
+  assert.equal(result.candidate, null)
+  noEffects(f)
 })

@@ -42,7 +42,8 @@ export async function load(remote) {
   const inventory = await remote.pluginInventory.list()
   const groups = inventory?.ok && Array.isArray(inventory.value?.agentPresets) ? inventory.value.agentPresets : []
   const options = new Map()
-  if (roster?.ok && Array.isArray(roster.value?.presets)) {
+  const rosterKnown = roster?.ok === true && Array.isArray(roster.value?.presets)
+  if (rosterKnown) {
     for (const row of roster.value.presets) {
       if (!literal(row?.id, 96)) continue
       if (options.has(row.id)) options.set(row.id, { id: row.id, reason: 'duplicate', tools: [] })
@@ -50,16 +51,19 @@ export async function load(remote) {
     }
   }
   return {
-    writable: settings.value.writable === true, revision: view.revision, history, options,
+    writable: settings.value.writable === true, revision: view.revision, history, options, rosterKnown,
     defaultModel: literal(model, 120) && literal(provider, 96) ? provider + ' / ' + model : null,
   }
+}
+
+function optionFor(state, id) {
+  return state.options.get(id) ?? { id, reason: state.rosterKnown ? 'missing' : 'roster-unavailable' }
 }
 
 // The public API provides the declaration, not a server revision token.
 // Hash only requested documents. Never parse, persist or evaluate their YAML.
 export async function inspect(remote, state, id) {
-  const option = state.options.get(id)
-  if (!option) return { id, reason: 'missing' }
+  const option = optionFor(state, id)
   if (option.reason) return option
   try {
     const read = await remote.agentPresets.read(id)
@@ -87,16 +91,31 @@ export async function preview(remote, sample, before) {
   for (const rule of rules) {
     if (!targets.has(rule.preset)) targets.set(rule.preset, await inspect(remote, state, rule.preset))
   }
+  // The registry does not expose a common revision for settings, inventory
+  // and documents. Compare two observations, not a stale pin with a new list.
+  // This is a preview only, never a lease on a preset or an adoption decision.
+  for (const [id, first] of targets) {
+    if (first.reason) continue
+    const next = await inspect(remote, state, id)
+    if (next.reason || next.pin !== first.pin) targets.set(id, { reason: next.reason ?? 'changed' })
+  }
+  const end = rules.length ? await load(remote) : state
+  checkRevision(state, end)
   const matches = rules.map(rule => {
     const option = targets.get(rule.preset)
-    const reason = option.reason ?? (rule.pin === option.pin ? 'matched' : 'changed')
+    const current = optionFor(end, rule.preset)
+    const reason = option.reason ?? current.reason ??
+      (rule.pin === option.pin && JSON.stringify(option.tools) === JSON.stringify(current.tools) ? 'matched' : 'changed')
     return { rule, reason, tools: reason === 'matched' ? option.tools : [] }
   })
   // Never fall through to a working preset when a matching target has gone stale.
-  const status = !matches.length ? 'no-match' : targets.size > 1 ? 'ambiguous' :
-    matches.some(m => m.reason !== 'matched') ? 'unavailable' : 'suggested'
+  const confirmed = matches.filter(m => m.reason === 'matched').length
+  let status = 'unavailable'
+  if (!matches.length) status = 'no-match'
+  else if (targets.size > 1 && confirmed) status = 'ambiguous'
+  else if (confirmed === matches.length) status = 'suggested'
   return { status, matches, candidate: status === 'suggested' ? matches[0].rule.preset : null,
-    defaultModel: state.defaultModel, fallback: 'unchanged' }
+    defaultModel: end.defaultModel, fallback: 'unchanged' }
 }
 
 // The only mutation is a deliberate editor save in our own profile namespace.
