@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const cli = fileURLToPath(new URL('./cli.mjs', import.meta.url));
 
-function fixture(t, separate = false) {
+function fixture(t, separate = false, { unborn = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-review-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = join(dir, 'checkout');
@@ -21,6 +21,7 @@ function fixture(t, separate = false) {
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' });
   const put = (path, text) => writeFileSync(join(repo, path), text);
   git('init', '-q', ...(separate ? ['--separate-git-dir=' + meta] : []));
+  if (unborn) return { repo, store, meta, dir, put, git, run, fail };
   put('file name', 'base\n');
   put('remove', 'deleted text\n');
   put('.gitignore', 'ignored\n');
@@ -180,4 +181,74 @@ test('a file becoming a directory does not include excluded descendants in its p
   assert.match(view, /file-directory-transition/);
   assert.doesNotMatch(view, /omitted child/);
   assert.match(view, /included child/);
+});
+
+test('unborn: an entirely omitted review has no measured match, including in saved note context', t => {
+  const { put, run } = fixture(t, false, { unborn: true });
+  put('large.txt', 'a'.repeat(256 * 1024 + 1));
+  put('skip.txt', 'not reviewed\n');
+  const id = run('pin', '--untracked', 'large.txt', '--untracked', 'skip.txt', '--exclude', 'skip.txt');
+  run('note', id, '--revision', '0', '--file', 'large.txt', '--check', 'over limit', '--result', 'skipped');
+  put('large.txt', 'b'.repeat(256 * 1024 + 1));
+  for (const format of [[], ['--html']]) {
+    const view = run('show', id, ...format);
+    assert.match(view, /HEAD: unborn/);
+    assert.match(view, /PARTIAL.*0件.*未照合/);
+    assert.doesNotMatch(view, /MATCH|一致|not reviewed/);
+    assert.match(view, /固定版の取得: 0\/2 件.*too-large: 1.*excluded: 1/);
+    assert.match(view, /\[large.txt\]（差分未取得・内容未照合）.*skipped/);
+  }
+});
+
+test('unborn: an oversized current file does not replace the pin or relabel its findings', t => {
+  const { put, run, fail, store } = fixture(t, false, { unborn: true });
+  put('picked.txt', 'original line\n');
+  const id = run('pin', '--untracked', 'picked.txt');
+  run('note', id, '--revision', '0', '--file', 'picked.txt', '--finding', 'earlier finding');
+  put('other.txt', 'out of scope\n');
+  assert.match(run('show', id), /MATCH/);
+  assert.match(fail('show', store, id, '--file', 'other.txt'), /not in the selected snapshot/);
+  put('picked.txt', 'later line\n' + 'b'.repeat(256 * 1024));
+  for (const format of [[], ['--html']]) {
+    const view = run('show', id, '--file', 'picked.txt', ...format);
+    assert.match(view, /STALE/);
+    assert.match(view, /固定版の取得: 1\/1 件/);
+    assert.match(view, /現在の取得: 0\/1 件.*too-large: 1/);
+    assert.ok(view.includes('記録の対象: 固定版 ' + id));
+    assert.match(view, /earlier finding[\s\S]*\+original line/);
+    assert.doesNotMatch(view, /later line|other\.txt|out of scope/);
+  }
+  assert.match(fail('note', store, id, '--revision', '1', '--finding', 'late'), /Stale/);
+  assert.doesNotMatch(run('show', run('pin', '--untracked', 'picked.txt')), /earlier finding/);
+});
+
+test('unborn: filtered view retains scope totals and marks the omitted part of a whole-review note', t => {
+  const { put, run } = fixture(t, false, { unborn: true });
+  const paths = Array.from({ length: 9 }, (_, i) => 'part-' + i + '.txt');
+  for (const path of paths) put(path, 'x'.repeat(256 * 1024 - 1) + '\n');
+  const id = run('pin', ...paths.flatMap(p => ['--untracked', p]));
+  run('note', id, '--revision', '0', '--finding', 'partial scope');
+  const view = run('show', id, '--file', paths.at(-1));
+  assert.match(view, /PARTIAL/);
+  assert.match(view, /固定版の取得: 7\/9 件.*patch-limit: 2/);
+  assert.match(view, /表示中の固定差分: part-8\.txt \/ 0\/1 件.*patch-limit: 1/);
+  assert.match(view, /\[全体\]（一部未取得）/);
+  assert.match(view, /未取得: patch-limit/);
+  assert.doesNotMatch(view, /x{100}/);
+});
+
+test('unborn: too many current changes keep the pinned finding with an explicit count limit', t => {
+  const { put, run, git } = fixture(t, false, { unborn: true });
+  put('selected.txt', 'initial\n');
+  const id = run('pin', '--untracked', 'selected.txt');
+  run('note', id, '--revision', '0', '--finding', 'prior scope');
+  const paths = Array.from({ length: 100 }, (_, i) => 'later-' + i + '.txt');
+  for (const path of paths) put(path, 'later text\n');
+  git('add', '--', ...paths);
+  const view = run('show', id);
+  assert.match(view, /UNKNOWN/);
+  assert.match(view, /現在の取得: 未取得.*上限 100 件/);
+  assert.ok(view.includes('記録の対象: 固定版 ' + id));
+  assert.match(view, /prior scope[\s\S]*\+initial/);
+  assert.doesNotMatch(view, /later-|later text|MATCH/);
 });

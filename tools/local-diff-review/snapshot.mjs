@@ -10,6 +10,12 @@ import { join } from 'node:path';
 const MAX_FILE = 256 * 1024;
 const MAX_PATCHES = 2 * 1024 * 1024;
 const MAX_CHANGES = 100;
+export class ChangeLimitError extends Error {
+  constructor() {
+    super('More than ' + MAX_CHANGES + ' changes: narrow the scope with --path.');
+    this.limit = MAX_CHANGES;
+  }
+}
 const sensitive = /(^|\/)(\.env([.-].*)?|\.npmrc|\.netrc|\.pypirc|\.ssh|\.aws|\.gnupg|\.kube|id_(rsa|ed25519|ecdsa)|\.?(credentials?|secrets?)([.-].*)?|[^/]+\.(key|pem|pfx|p12))($|\/)/i;
 
 export function seal(data) {
@@ -140,7 +146,7 @@ export function snapshot(root, options) {
     ...tracked(root, 'unstaged', scope.path),
     ...scope.untracked.map(path => ({ layer: 'untracked', path, status: '?' })),
   ];
-  if (files.length > MAX_CHANGES) throw new Error('More than 100 changes: narrow the scope with --path.');
+  if (files.length > MAX_CHANGES) throw new ChangeLimitError();
   let remaining = MAX_PATCHES;
   for (const entry of files) {
     const { path } = entry;

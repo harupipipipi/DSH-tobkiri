@@ -2,7 +2,7 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { capture, checkout, gitDirectories, localPath, seal } from './snapshot.mjs';
+import { capture, ChangeLimitError, checkout, gitDirectories, localPath, seal } from './snapshot.mjs';
 
 const help = [
   'dsh-local-review pin  REPO STORE [--path PATH] [--exclude PATH] [--untracked FILE] …',
@@ -86,26 +86,57 @@ function safe(text) {
     c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
+// Count diff layers, not paths. Never substitute current text or list newly
+// changed paths in a report for an earlier snapshot.
+function coverage(files) {
+  const reasons = new Map();
+  let count = 0;
+  for (const f of files) {
+    if (f.omitted) reasons.set(f.omitted, (reasons.get(f.omitted) ?? 0) + 1);
+    else count++;
+  }
+  const omitted = [...reasons].map(([reason, n]) => reason + ': ' + n).join(', ');
+  return { count, text: count + '/' + files.length + ' 件' + (omitted ? '（未取得 ' + omitted + '）' : '') };
+}
+
+function compare(root, scope) {
+  try {
+    const { id, data } = capture(root, scope);
+    return { id, text: coverage(data.files).text };
+  } catch (error) {
+    return { id: null, text: error instanceof ChangeLimitError
+      ? '未取得（変更が上限 ' + error.limit + ' 件を超過）' : '未取得' };
+  }
+}
+
 function show(pin, id, current, notes, opts) {
   const { data } = pin;
-  const stale = !current ? 'UNKNOWN / 現在の差分は未取得'
-    : current !== id ? 'STALE / 作業ツリーが変化。固定版の所見です。再度 pin してください。'
-    : data.files.some(f => f.omitted) ? 'PARTIAL / 取得した範囲のみ一致。除外・未取得あり'
-    : 'MATCH / 選択範囲が一致';
+  const pinned = coverage(data.files);
+  const stale = !current.id ? 'UNKNOWN / 現在の差分は未取得'
+    : current.id !== id ? 'STALE / 現在の取得結果が異なります。固定版の所見です。再度 pin してください。'
+    : !pinned.count ? 'PARTIAL / 取得した差分は0件。内容は未照合です。'
+    : pinned.count < data.files.length ? 'PARTIAL / 取得した範囲のみ一致。除外・未取得あり'
+    : 'MATCH / 選択範囲が一致（未選択は対象外）';
+  function noteText(n) {
+    const target = n.file ? data.files.filter(f => f.path === n.file) : data.files;
+    const count = target.filter(f => !f.omitted).length;
+    const scope = !count ? '（差分未取得・内容未照合）' : count < target.length ? '（一部未取得）' : '';
+    return '#' + n.revision + ' ' + n.at + ' [' + (n.file ?? '全体') + ']' + scope + ' ' +
+      (n.kind === 'finding' ? '所見' : '検証・自己申告: ' + n.result) + '\n' + n.text;
+  }
+  const visible = notes.filter(n => !opts.file || !n.file || n.file === opts.file);
+  const shown = opts.file ? data.files.filter(f => f.path === opts.file) : data.files;
   const sections = [
-    ['固定した差分', [stale, 'ID: ' + id, 'Current: ' + (current ?? 'unknown'),
+    ['固定した差分', [stale, 'ID: ' + id, 'Current: ' + (current.id ?? 'unknown'),
+      '固定版の取得: ' + pinned.text, '現在の取得: ' + current.text,
+      ...(opts.file ? ['表示中の固定差分: ' + opts.file + ' / ' + coverage(shown).text] : []),
       'HEAD: ' + (data.head ?? 'unborn'), data.root, '保存: ' + pin.at,
       '照合: ' + new Date().toISOString() + '（再確認は show を実行）',
       '対象: ' + JSON.stringify(data.scope), 'revision: ' + notes.length].join('\n')],
-    ['所見・検証記録', notes.filter(n => !opts.file || !n.file || n.file === opts.file)
-      .map(n => '#' + n.revision + ' ' + n.at + ' [' + (n.file ?? '全体') + '] ' +
-        (n.kind === 'finding' ? '所見' : '検証・自己申告: ' + n.result) + '\n' + n.text)
-      .join('\n\n') || '記録なし'],
+    ['所見・検証記録', '記録の対象: 固定版 ' + id + '\n' + (visible.map(noteText).join('\n\n') || '記録なし')],
   ];
-  for (const f of data.files) {
-    if (!opts.file || opts.file === f.path) {
-      sections.push([f.layer + ' ' + f.status + ' · ' + f.path, f.omitted ? '未取得: ' + f.omitted : f.diff]);
-    }
+  for (const f of shown) {
+    sections.push([f.layer + ' ' + f.status + ' · ' + f.path, f.omitted ? '未取得: ' + f.omitted : f.diff]);
   }
   if (!opts.html) {
     console.log(sections.map(([title, body]) => safe('## ' + title + '\n' + body)).join('\n\n'));
@@ -169,11 +200,9 @@ function main() {
     ensure(pin.data.files.some(f => f.path === values.file), 'File not in the selected snapshot.');
   }
   const notes = readNotes(store, id);
-  let current = null;
-  try { current = capture(root, pin.data.scope).id; }
-  catch { /* Show the original with UNKNOWN, never substitute a fresh diff. */ }
+  const current = compare(root, pin.data.scope);
   if (command === 'show') return show(pin, id, current, notes, values);
-  ensure(id === current, 'Stale or unavailable. Show the pinned review and pin a new version.');
+  ensure(id === current.id, 'Stale or unavailable. Show the pinned review and pin a new version.');
   record(store, id, values, notes.length);
 }
 
