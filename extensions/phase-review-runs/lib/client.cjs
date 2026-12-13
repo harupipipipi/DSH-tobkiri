@@ -187,46 +187,70 @@
 
       function install(ctx) {
         const rpc = ctx.remote[namespace];
+        const connection = ctx.connection.generation;
+        // Restoring a sidebar tab can reuse its ID, but not its AbortSignal.
+        const tabLives = new WeakMap();
+        let nextLife = 0;
         const resets = new Set();
         ctx.on('connection/reset', () => { for (const reset of resets) reset(); });
-        function Page({ sessionId, signal }) {
+        // Entries have only primitive fields. A receipt in a different slot,
+        // or one with different content (including null vs 0), is not a match.
+        const matches = (expected, actual) => !!actual && exact(actual, Object.keys(expected)) &&
+          Object.keys(expected).every(k => expected[k] === actual[k]);
+        function Page({ sessionId, signal, channel }) {
           const [goal, setGoal] = React.useState('');
-          const [view, show] = React.useState({});
+          const [view, setView] = React.useState({});
+          const latest = React.useRef(view), known = React.useRef(new Map());
+          const mounted = React.useRef(false);
+          function show(next) { latest.current = next; setView(next); }
           const generation = React.useRef(0);
           const locked = React.useRef(false);
           const { run, busy, pending } = view;
+          const receipt = pending?.expected.receipt;
           const p = run && project(run);
-          React.useEffect(() => {
-            function reset() { generation.current++; locked.current = false; }
+          const live = () => mounted.current && !signal.aborted && connection.getSnapshot()?.id === channel;
+          React.useLayoutEffect(() => {
+            mounted.current = true;
+            function reset() { generation.current++; locked.current = false; known.current.clear(); }
             function clear() { reset(); setGoal(''); show({}); }
             resets.add(clear);
-            return () => { resets.delete(clear); reset(); };
-          }, []);
+            return () => { mounted.current = false; resets.delete(clear); reset(); };
+          }, [signal]);
 
           // No request on mount or reconnect. A failure invalidates all stale
           // actions, leaving only explicit read-back or a new list request.
-          async function request(method, args, receipt) {
-            if (signal.aborted || locked.current) return;
+          async function request(method, args, expected = {}) {
+            if (!live() || locked.current || latest.current !== view || busy) return;
+            if (receipt && (method !== 'restore' || args[0] !== pending.id || expected !== pending.expected)) return;
             const epoch = ++generation.current;
             locked.current = true;
             show({ ...view, busy: true, error: false });
             try {
               const reply = await rpc[method](sessionId, ...args);
-              if (signal.aborted || epoch !== generation.current) return;
+              if (!live() || epoch !== generation.current) return;
               if (!reply.ok) throw Error();
               const value = reply.value;
-              if (method === 'list') { show({ rows: value }); return; }
+              if (method === 'list') {
+                if (value.some(row => known.current.has(row.id) && known.current.get(row.id).goal !== row.goal)) throw Error();
+                show({ rows: value }); return;
+              }
               if (!project(value) || value.sessionId !== sessionId || value.id !== args[0]) throw Error();
-              const found = !receipt || value.id === receipt || value.events.some(e => e.id === receipt);
-              if (!found && method !== 'restore') throw Error();
-              show({ run: value, note: method !== 'restore' ? '保存しました。'
-                : !receipt ? '復元しました。次の段階はまだ進めていません。'
-                  : found ? '前回の受付番号を確認しました。再送はしていません。'
-                    : '前回の記録は確認できません。復元した版を確認してください。' });
+              const prior = known.current.get(value.id);
+              if (prior && (value.workspaceId !== prior.workspaceId || value.goal !== prior.goal ||
+                !prior.events.every((e, i) => matches(e, value.events[i])))) throw Error();
+              if (expected.goal !== undefined && value.goal !== expected.goal) throw Error();
+              if (expected.entry && !matches(expected.entry, value.events[expected.revision])) throw Error();
+              known.current.set(value.id, value);
+              const note = method === 'restore'
+                ? expected.receipt ? '前回の受付番号を確認しました。再送はしていません。'
+                  : '復元しました。次の段階はまだ進めていません。'
+                : expected.entry?.kind === 'unknown' ? '結果不明の記録を保存しました。実行結果は未確認です。'
+                  : '保存しました。';
+              show({ run: value, note });
               setGoal('');
             } catch {
-              if (epoch === generation.current && !signal.aborted) {
-                show({ error: true, pending: method === 'list' ? undefined : { id: args[0], receipt } });
+              if (epoch === generation.current && live()) {
+                show({ error: true, pending: method === 'list' ? undefined : { id: args[0], expected } });
               }
             } finally {
               if (epoch === generation.current) locked.current = false;
@@ -234,7 +258,8 @@
           }
           function append(part) {
             const id = crypto.randomUUID();
-            void request('append', [run.id, p.revision, { ...part, id }, Date.now() + 30000], id);
+            void request('append', [run.id, p.revision, { ...part, id }, Date.now() + 30000],
+              { receipt: id, revision: p.revision, entry: { ...part, id } });
           }
           return h('section', { 'aria-label': title, className: 'tk-phase-review',
             onKeyDown: e => e.stopPropagation(), onPaste: e => e.stopPropagation(),
@@ -243,29 +268,40 @@
           h('p', null, '手動記録専用。モデル・ツール・承認は動きません。公開できる内容だけを入力してください。'),
           h('small', null, 'ローカルの専用領域に保存し、会話には追加しません。未保存の入力は画面を離れると消えます。'),
           h('p', { role: 'status' }, busy ? '確認中…' : view.note),
-          view.error && h('p', { role: 'alert' }, '結果を確認できません。権限・保存状態を確認し、再送せず復元してください。'),
+          view.error && h('p', { role: 'alert' }, receipt
+            ? '保存結果は未確認です。再送せず、受付番号と記録を照合してください。'
+            : '記録を確認できません。権限・保存状態を確認し、改めて復元してください。'),
           pending && h('div', null, h('small', null, 'Run ID: ' + pending.id,
-            pending.receipt ? ' / 受付番号: ' + pending.receipt : ''),
-          button('保存状態を復元', () => request('restore', [pending.id], pending.receipt), busy)),
-          button('保存した検討を選ぶ', () => request('list', []), busy),
+            receipt ? ' / 受付番号: ' + receipt : ''),
+          button('保存状態を復元', () => request('restore', [pending.id], pending.expected), busy)),
+          button('保存した検討を選ぶ', () => request('list', []), busy || !!receipt),
           view.rows && (view.rows.length ? view.rows.map(row =>
             h('article', { key: row.id }, h('strong', null, row.goal), h('small', null, 'Run ID: ' + row.id),
-              button('復元する', () => request('restore', [row.id]), busy)))
+              button('復元する', () => request('restore', [row.id], { goal: row.goal }), busy)))
             : h('p', null, '保存した検討はありません。')),
           !run && !pending && h('article', null, h('label', null, '新しい検討の目標',
             h('textarea', { rows: 2, maxLength: 320, value: goal, disabled: busy, spellCheck: false,
               onChange: e => setGoal(e.target.value) })),
           button('検討を作成', () => {
             const id = crypto.randomUUID();
-            void request('begin', [id, goal, Date.now() + 30000], id);
+            void request('begin', [id, goal, Date.now() + 30000], { receipt: id, goal });
           }, busy || !text(goal, 320), true)),
           run && h(Transcript, { run, p }),
           p && !p.blocked && h(Editor, { key: run.id + ':' + p.revision, run, p, busy, submit: append }));
         }
         function Body({ useTabInfo, sessionId }) {
           const { tab } = useTabInfo();
-          return !tab.visible || tab.signal.aborted ? null
-            : h(Page, { key: JSON.stringify([sessionId, tab.id]), sessionId, signal: tab.signal });
+          const channel = React.useSyncExternalStore(React.useCallback(notify => {
+            const off = connection.subscribe(notify);
+            tab.signal.addEventListener('abort', notify, { once: true });
+            return () => { off(); tab.signal.removeEventListener('abort', notify); };
+          }, [tab.signal]), () => tab.signal.aborted ? undefined : connection.getSnapshot()?.id);
+          if (!tab.visible || tab.signal.aborted) return null;
+          if (channel === undefined) return h('p', { role: 'status' },
+            '接続待ちです。保存中だった場合は結果未確認です。再接続後に一覧から復元してください。');
+          if (!tabLives.has(tab.signal)) tabLives.set(tab.signal, ++nextLife);
+          return h(Page, { key: JSON.stringify([sessionId, tab.id, tabLives.get(tab.signal), channel]),
+            sessionId, signal: tab.signal, channel });
         }
         ctx.remoteAccess.whenAccess(namespace + '/list', function* () {
           const slot = 'sidebar.right.pane.tab';
@@ -277,7 +313,7 @@
       return { inject: ['remote'], async apply(ctx) {
         if (!ctx.remote.$host.isLoopback) return;
         await ctx.remote.$mount(wire);
-        ctx.inject(['remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sidebarRightTabs'], install);
+        ctx.inject(['connection', 'remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sidebarRightTabs'], install);
       } };
     },
   });

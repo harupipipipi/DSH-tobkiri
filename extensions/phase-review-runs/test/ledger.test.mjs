@@ -251,3 +251,204 @@ test('bounded history never performs an extra attempt after the limit', async ()
   await assert.rejects(f.append(16, example()));
   assert.equal(f.writes, 17);
 });
+
+// Exercise the packaged sidebar with fixed public notes, in-memory replies and no Host.
+const fixedId = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const note = (phase, i) => ({ id: fixedId(i + 1), phase, kind: 'manual',
+  input: '資料' + i, output: '記録' + i, tokens: i === 0 ? 0 : null, microUsd: i === 1 ? 0 : null });
+const checkpoint = count => ({ id: fixedId(0), goal, sessionId: session, workspaceId: 'market',
+  events: ['objective', 'means', 'plan', 'creation', 'review'].slice(0, count).map(note) });
+
+async function sidebar(count) {
+  const { readFile } = await import('node:fs/promises');
+  const { runInNewContext } = await import('node:vm');
+  const source = await readFile(new URL('../lib/client.cjs', import.meta.url), 'utf8');
+  const f = { run: checkpoint(count), calls: [], channel: { id: 1 }, tab: { id: 'one', visible: true, signal: new AbortController().signal } };
+  const rpc = {};
+  f.list = () => [{ id: f.run.id, goal: f.run.goal }];
+  f.restore = () => f.run;
+  for (const method of ['list', 'restore', 'begin', 'append']) {
+    rpc[method] = async (...args) => {
+      f.calls.push(method);
+      return { ok: true, value: structuredClone(await f[method](...args)) };
+    };
+  }
+  let plugin, body, key, cursor, cells = [], cleanups = [];
+  const slot = init => cells[cursor++] ??= { current: init };
+  const effect = fn => {
+    const cell = slot(false);
+    if (!cell.current) { cell.current = true; cleanups.push(fn()); }
+  };
+  const React = {
+    createElement(type, props, ...children) {
+      if (typeof type === 'function' && props?.run && !props.submit) return type(props); // Transcript
+      return { type, props, children };
+    },
+    useRef: slot, useEffect: effect, useLayoutEffect: effect,
+    useState(init) { const cell = slot(init); return [cell.current, value => { cell.current = value; }]; },
+    useCallback: fn => fn, useSyncExternalStore: (_, read) => read(),
+  };
+  runInNewContext(source, {
+    window: { __ModuleLoader__: { load: definition => { plugin = definition.factory(() => React); } } },
+    crypto: { randomUUID: () => fixedId(90) },
+  });
+  const ctx = {
+    connection: { generation: { getSnapshot: () => f.channel, subscribe: () => () => {} } },
+    remote: { $host: { isLoopback: true }, $mount() {}, tobkiriPhaseReviewRuns: rpc },
+    on() {}, inject: (_, fn) => fn(ctx), remoteAccess: { whenAccess: (_, fn) => [...fn()] },
+    slots: { inject: (_, fn) => fn(), register: (_, component) => { body = component; } },
+    sidebarRightTabs: { register() {} },
+  };
+  await plugin.apply(ctx);
+  function cleanup() { cleanups.splice(0).forEach(fn => fn?.()); cells = []; }
+  function render() {
+    const page = body({ useTabInfo: () => ({ tab: f.tab }), sessionId: session });
+    if (page?.props?.key !== key) { cleanup(); key = page?.props?.key; }
+    if (typeof page?.type !== 'function') return page;
+    cursor = 0;
+    return page.type(page.props);
+  }
+  const flat = n => Array.isArray(n) ? n.flatMap(flat) : n?.children ? [n, ...flat(n.children)] : [n];
+  const nodes = () => flat(render());
+  const button = label => nodes().find(n => n?.type === 'button' && n.children[0] === label)?.props;
+  const click = label => { const b = button(label); assert(b && !b.disabled, label); return b.onClick(); };
+  const editor = () => nodes().find(n => n?.props?.submit)?.props;
+  return Object.assign(f, { click, button, editor, cleanup,
+    text: () => nodes().filter(n => typeof n === 'string').join('|'),
+    open: async () => { await click('保存した検討を選ぶ'); await click('復元する'); },
+    beginNote: async value => {
+      nodes().find(n => n?.type === 'textarea').props.onChange({ target: { value } });
+      click('検討を作成');
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    appendNote: async (kind = 'manual') => {
+      editor().submit({ phase: 'plan', kind, input: '公開資料', output: '公開メモ', tokens: null, microUsd: 0 });
+      await new Promise(resolve => setImmediate(resolve));
+    },
+  });
+}
+
+test('sidebar: restore all five stages read-only; empty, zero and unknown remain distinct', async () => {
+  for (let i = 0; i <= 5; i++) {
+    const f = await sidebar(i);
+    assert.doesNotMatch(f.text(), /合成の市場案/);
+    assert.deepEqual(f.calls, []);
+    await f.open();
+    assert.deepEqual(f.calls, ['list', 'restore']);
+    assert.match(f.text(), new RegExp('確定済み ' + i + ' / 5'));
+    if (!i) assert.match(f.text(), /トークン 未記録 \/ 費用 未記録/);
+    if (i === 1) assert.match(f.text(), /トークン 0 \/ 費用 不明 1 件/);
+    if (i === 5) assert.match(f.text(), /トークン 0 ＋ 不明 4 件 \/ 費用 \$0\.000000 ＋ 不明 4 件/);
+    assert.equal(!!f.editor(), i < 5);
+    f.cleanup();
+  }
+});
+
+test('sidebar: a missing receipt stays pending; only an exact later read unblocks reconciliation', async () => {
+  const f = await sidebar(2);
+  let recorded;
+  f.append = (_s, _r, _rev, event) => { recorded = event; throw Error('reply unavailable'); };
+  await f.open();
+  await f.appendNote('unknown');
+  await f.click('保存状態を復元');
+  assert.equal(!!f.editor(), false);
+  assert.equal(f.button('保存した検討を選ぶ').disabled, true);
+  assert.match(f.text(), new RegExp(recorded.id));
+  f.run.events.push(recorded);
+  await f.click('保存状態を復元');
+  assert.match(f.text(), /前回の受付番号を確認/);
+  assert.match(f.text(), /実行結果が不明なため、先に進めません/);
+  assert.equal(!!f.editor(), false);
+  assert.deepEqual(f.calls, ['list', 'restore', 'append', 'restore', 'restore']);
+  f.cleanup();
+});
+
+test('sidebar: matching receipt ID alone cannot confirm changed usage, a different slot or workspace', async () => {
+  for (const alter of [
+    run => { run.events.at(-1).tokens = 0; },
+    run => { run.events.splice(2, 0, { ...note('plan', 5), kind: 'failed' }); },
+    run => { run.workspaceId = 'other'; },
+  ]) {
+    const f = await sidebar(2);
+    f.append = (_s, _r, _rev, event) => {
+      const response = structuredClone(f.run);
+      response.events.push(structuredClone(event));
+      alter(response);
+      return response;
+    };
+    await f.open();
+    await f.appendNote();
+    assert.doesNotMatch(f.text(), /保存しました/);
+    assert.ok(f.button('保存状態を復元'));
+    assert.equal(!!f.editor(), false);
+    assert.deepEqual(f.calls, ['list', 'restore', 'append']);
+    f.cleanup();
+  }
+});
+
+test('sidebar: earlier or inconsistent snapshots never replace a newer confirmed revision', async () => {
+  for (const change of [r => r.events.pop(), r => { r.events[0].input = '別版'; }]) {
+    const f = await sidebar(3);
+    await f.open();
+    change(f.run);
+    await f.open();
+    assert.doesNotMatch(f.text(), /復元しました|次の段階：|別版/);
+    assert.equal(!!f.editor(), false);
+    assert.deepEqual(f.calls, ['list', 'restore', 'list', 'restore']);
+    f.cleanup();
+  }
+});
+
+test('sidebar: a delayed restore from a lost connection cannot repopulate this or the next screen', async () => {
+  const f = await sidebar(2), wait = Promise.withResolvers();
+  await f.click('保存した検討を選ぶ');
+  f.restore = () => wait.promise;
+  const pending = f.click('復元する');
+  f.channel = undefined;
+  wait.resolve(f.run); await pending;
+  assert.doesNotMatch(f.text(), /合成の市場案|復元しました|記録0/);
+  f.channel = { id: 2 };
+  assert.doesNotMatch(f.text(), /合成の市場案|復元しました|記録0/);
+  assert.deepEqual(f.calls, ['list', 'restore']);
+  f.cleanup();
+});
+
+test('sidebar: the same tab ID with a new lifetime cannot inherit a transcript or its controls', async () => {
+  const f = await sidebar(2), previous = new AbortController();
+  f.tab.signal = previous.signal;
+  await f.open();
+  const old = f.editor();
+  previous.abort();
+  f.tab.signal = new AbortController().signal;
+  assert.doesNotMatch(f.text(), /合成の市場案|記録1/);
+  old.submit({ phase: 'plan', kind: 'manual', input: '公開資料', output: '公開メモ', tokens: 0, microUsd: null });
+  assert.deepEqual(f.calls, ['list', 'restore']);
+  f.cleanup();
+});
+
+test('sidebar: a new Run ID does not confirm a different goal; exact read-back is enough', async () => {
+  const f = await sidebar(0);
+  f.begin = (_s, id) => ({ ...f.run, id, goal: '別の検討' });
+  await f.beginNote(goal);
+  assert.doesNotMatch(f.text(), /別の検討|保存しました/);
+  assert.match(f.text(), /未確認/);
+  f.restore = (_s, id) => ({ ...f.run, id });
+  await f.click('保存状態を復元');
+  assert.match(f.text(), /前回の受付番号を確認/);
+  assert.deepEqual(f.calls, ['begin', 'restore']);
+  f.cleanup();
+});
+
+test('sidebar: confirming an unknown-result note does not confirm the actual outcome or permit another save', async () => {
+  const f = await sidebar(2);
+  f.append = (_s, _r, _rev, entry) => ({ ...f.run, events: [...f.run.events, entry] });
+  await f.open();
+  const old = f.editor();
+  await f.appendNote('unknown');
+  assert.match(f.text(), /結果不明の記録を保存しました。実行結果は未確認/);
+  assert.match(f.text(), /確認待ち/);
+  assert.equal(!!f.editor(), false);
+  old.submit({ phase: 'plan', kind: 'manual', input: '公開資料', output: '公開メモ', tokens: 0, microUsd: null });
+  assert.deepEqual(f.calls, ['list', 'restore', 'append']);
+  f.cleanup();
+});
