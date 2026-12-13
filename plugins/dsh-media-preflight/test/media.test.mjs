@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 
 let plugin;
 globalThis.window = { __ModuleLoader__: { load(entry) { plugin = entry.factory(() => ({})); } } };
@@ -153,4 +155,129 @@ test('simultaneous submits do not duplicate inspection', async () => {
   await assert.rejects(run(ticket, data), /used/);
   await first;
   assert.equal(inspections, 1);
+});
+
+// Inspect the actual packaged form with its fixed samples. Give the launcher
+// only its sidebar slot; the synthetic form has no chat API or network client.
+function form() {
+  let launcher, entry, opened = false;
+  const react = {
+    createElement: (type, props, ...children) => ({ type, props, children }),
+    useRef: () => ({ current: null }), useLayoutEffect() {},
+    useState: value => [typeof value === 'function' ? value() : opened, v => { opened = v; }],
+  };
+  const win = { __ModuleLoader__: { load(value) { entry = value.factory(() => react); } } };
+  win.top = win;
+  runInNewContext(readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8'), {
+    window: win, location: { hostname: 'localhost' }, HTMLDialogElement: class { showModal() {} }, crypto, btoa,
+  });
+  entry.apply({ slots: {
+    inject(name, provide) { assert.equal(name, 'sidebar.footer.action'); provide(); },
+    register(_, component) { launcher = component; },
+  } });
+  launcher({ wide: true }).children[0].props.onClick();
+  const modal = launcher({ wide: true }).children[1];
+  const html = modal.type(modal.props).children[1].props.srcDoc;
+  class Field {
+    value = '';
+    get valueAsNumber() { return this.value === '' ? NaN : Number(this.value); }
+    replaceChildren(...items) { this.items = items; this.value = items[0]?.value ?? ''; }
+    add(item) { this.items.push(item); }
+  }
+  const nodes = Object.fromEntries([...html.matchAll(/ id="(\w+)"/g)].map(match => [match[1], new Field()]));
+  const timers = new Map();
+  let clock = 0;
+  const events = { addEventListener() {} };
+  runInNewContext(html.match(/<script nonce="[^"]+">([^]+)<\/script>/)[1], {
+    window: events, document: { ...events, getElementById: id => nodes[id] },
+    Option: class { constructor(title, value) { this.title = title; this.value = value; } },
+    performance: { now: () => clock }, TextEncoder, FormData, Response, AbortController, atob, btoa,
+    setTimeout(fn, ms) {
+      if (ms === 430) return queueMicrotask(fn); // only the simulated transport pause
+      timers.set(fn, clock + ms);
+      return fn;
+    },
+    clearTimeout(fn) { timers.delete(fn); },
+  });
+  function edit(id, value) {
+    nodes[id].value = String(value);
+    nodes.settings.oninput();
+    nodes[id].onchange?.();
+  }
+  function select(i) {
+    const data = input(i);
+    for (const id of ['task', 'model', 'prompt', 'option']) edit(id, data[id]);
+  }
+  function advance(ms) {
+    clock += ms;
+    for (const [fn, due] of timers) if (due <= clock) { timers.delete(fn); fn(); }
+  }
+  return { nodes, edit, select, advance, html };
+}
+
+test('form keeps only media choices and clears parameter hints when the task is deselected', () => {
+  const { nodes, edit, select } = form();
+  for (const [i, spec] of api.models.entries()) {
+    select(i);
+    assert.deepEqual(nodes.model.items.map(item => item.value),
+      ['', ...api.models.filter(m => m.task === spec.task).map(m => m.id)]);
+    nodes.review.onclick();
+    assert.equal(nodes.run.disabled, false);
+    assert.ok(nodes.details.textContent.includes(spec.id));
+    assert.ok(!nodes.details.textContent.includes(input(i).prompt));
+    edit('task', '');
+    assert.equal(nodes.run.disabled, true);
+    assert.equal(nodes.model.disabled, true);
+    assert.equal(nodes.label.textContent, 'パラメーター');
+    assert.match(nodes.cap.textContent, /会話用/);
+  }
+});
+
+test('the form retires the reviewed action at 60 seconds without expiring a later review', () => {
+  const { nodes, edit, select, advance } = form();
+  select(0);
+  nodes.review.onclick();
+  advance(59000);
+  nodes.review.onclick();
+  advance(59999);
+  assert.equal(nodes.run.disabled, false);
+  advance(1);
+  assert.equal(nodes.run.disabled, true);
+  assert.match(nodes.status.textContent, /期限切れ/);
+  edit('prompt', 'あ'.repeat(107));
+  nodes.review.onclick();
+  assert.equal(nodes.run.disabled, true);
+  assert.match(nodes.status.textContent, /320 バイト/);
+  edit('prompt', input().prompt);
+  nodes.review.onclick();
+  assert.match(nodes.status.textContent, /実サービスの利用可否は未確認/);
+  edit('option', 0);
+  nodes.review.onclick();
+  advance(60000);
+  assert.match(nodes.status.textContent, /指定範囲/);
+});
+
+test('simulated failures never claim a real account or provider outcome', async () => {
+  const { nodes, edit, select } = form();
+  select(0);
+  for (const [scenario, result] of [['auth', /認証/], ['limit', /上限/], ['retired', /提供終了/],
+    ['lost', /結果不明/], ['format', /未対応/]]) {
+    edit('scenario', scenario);
+    nodes.review.onclick();
+    await nodes.run.onclick();
+    assert.match(nodes.status.textContent, /^合成応答/, scenario);
+    assert.match(nodes.status.textContent, result);
+    assert.doesNotMatch(nodes.status.textContent, /試験完了/);
+    assert.equal(nodes.run.disabled, true);
+  }
+});
+
+test('the music sample duration follows the selected seconds, not the text', async () => {
+  const { html } = form();
+  for (const i of [2, 3]) for (const option of [1, 3]) {
+    const data = { ...input(i), option };
+    const result = await run(api.review(data), data, () => true);
+    assert.equal(result.size, 44 + option * 44100 * 4);
+  }
+  assert.match(html.match(/<small>(外部送信[^<]+)<\/small>/)[1], /音楽の試験音は選んだ秒数/);
 });

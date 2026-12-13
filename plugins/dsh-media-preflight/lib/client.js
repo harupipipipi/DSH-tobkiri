@@ -170,7 +170,7 @@
     // a new explicit review; no endpoint switch, poller or retry exists.
     function review(input, now = () => performance.now()) {
       const plan = fields(input);
-      const created = now();
+      const created = now(), lifetime = 60000;
       const { method, endpoint, headers } = wire(plan);
       const details = Object.freeze({
         method, endpoint, accept: headers.Accept, authorization: headers.Authorization,
@@ -184,7 +184,7 @@
         const other = fields(current);
         if (plan.spec !== other.spec || plan.scenario !== other.scenario ||
             JSON.stringify(plan.body) !== JSON.stringify(other.body)) fail('changed');
-        if (now() - created >= 60000 || now() < created) fail('expired');
+        if (now() - created >= lifetime || now() < created) fail('expired');
         function active() { if (signal.aborted) fail('cancelled'); }
         active();
         progress('accepted');
@@ -201,7 +201,7 @@
         if (!decoded) fail('decode');
         return { mime: blob.type, size: blob.size, source: plan.spec.title };
       }
-      return { details, run };
+      return { details, run, expiresAt: created + lifetime };
     }
     function pause() { return new Promise(resolve => setTimeout(resolve, 430)); }
     return { models, options, review, fields, wire, fixture, result };
@@ -215,14 +215,14 @@
     const notices = new Map(Object.entries({
       settings: '媒体、対応モデル、指定範囲の数値を確認してください。',
       prompt: '1〜320 バイトの説明を入力してください。URL・認証設定・制御文字は対象外です。',
-      expired: '確認の期限切れです。もう一度確認してください。', retired: '失敗：対象の提供終了（410）。',
+      expired: '確認の期限切れです。もう一度確認してください。', retired: '合成応答：提供終了（410）。',
       used: 'この確認は使用済みです。', changed: '内容が変わりました。もう一度確認してください。',
       cancelled: 'ローカル試験を取り消しました。', decode: 'このブラウザーで見本を再生・表示できません。',
-      format: '失敗：未対応の形式または見本と一致しない内容です。', auth: '失敗：認証できません。',
-      limit: '失敗：利用上限に達しました。', unknown: '結果不明：受理だけでは完了を確認できません。',
+      format: '合成応答：未対応の形式または見本と一致しない内容です。', auth: '合成応答：認証失敗。',
+      limit: '合成応答：利用上限超過。', unknown: '合成応答：結果不明。受理だけでは完了を確認できません。',
       failed: '試験に失敗しました。',
     }));
-    let ticket, controller, url;
+    let ticket, controller, url, expiry;
     function read() {
       return { task: task.value, model: model.value, prompt: prompt.value,
         option: option.valueAsNumber, scenario: scenario.value };
@@ -239,6 +239,7 @@
       url = undefined;
     }
     function clear() {
+      clearTimeout(expiry);
       controller?.abort();
       controller = ticket = undefined;
       release();
@@ -264,6 +265,7 @@
       by('count').textContent = new TextEncoder().encode(prompt.value).length + ' / 320 B';
     };
     task.onchange = () => {
+      if (!task.value) return reset();
       clear();
       prompt.value = '';
       by('count').textContent = '0 / 320 B';
@@ -271,7 +273,7 @@
       model.replaceChildren(new Option('モデルを選択', ''));
       for (const item of api.models.filter(m => m.task === task.value))
         model.add(new Option(item.title, item.id));
-      model.disabled = !task.value;
+      model.disabled = false;
       option.disabled = true;
       option.value = '';
       by('cap').textContent = 'モデルを選ぶと出力と試験範囲が表示されます。';
@@ -296,7 +298,16 @@
         details.textContent = [d.method + ' ' + d.endpoint, d.type, 'Accept: ' + d.accept,
           'Authorization: ' + d.authorization, '', JSON.stringify(d.body, null, 2)].join('\n');
         run.disabled = false;
-        status.textContent = '変換済み。60 秒以内にローカルで 1 回だけ試せます。';
+        status.textContent = '変換済み。実サービスの利用可否は未確認です。60 秒以内にローカルで 1 回だけ試せます。';
+        const reviewed = ticket;
+        function expire() {
+          if (ticket !== reviewed) return;
+          const remaining = Math.ceil(reviewed.expiresAt - performance.now());
+          if (remaining > 0) { expiry = setTimeout(expire, remaining); return; }
+          clear();
+          status.textContent = notices.get('expired');
+        }
+        expire();
       } catch (err) { error(err); }
     };
 
@@ -334,6 +345,7 @@
     run.onclick = async () => {
       if (!ticket || controller) return;
       const current = ticket;
+      clearTimeout(expiry);
       ticket = undefined;
       const token = controller = new AbortController();
       settings.disabled = run.disabled = true;
@@ -399,7 +411,7 @@
       '<option value="format">形式不一致</option></select></label>',
       '<button id="review" type="button">リクエスト形式を確認</button></fieldset>',
       '<section><b>変換結果</b> <small>宛先の表示のみ・鍵なし</small><pre id="details"></pre>',
-      '<small>外部送信の上限は 0 件。見本は入力内容にかかわらず同じです。</small>',
+      '<small>外部送信は 0 件。説明は見本に反映しません。音楽の試験音は選んだ秒数に合わせます。</small>',
       '<div class="actions"><button type="button" id="run" class="primary" disabled>ローカルで試す</button>',
       '<button id="stop" hidden>試験を取消</button><button id="reset">消去</button></div>',
       '<div role="status" id="status"></div><div id="preview"></div></section></div>',
