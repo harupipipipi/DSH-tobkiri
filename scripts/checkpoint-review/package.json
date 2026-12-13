@@ -1,0 +1,15 @@
+{
+  "name": "dsh-tobkiri-checkpoint-review",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Offline contract test for reviewing three fixed synthetic texts. Not a container runner.",
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22.19.0" },
+  "scripts": { "test": "node --test test/*.test.mjs", "review": "node cli.js" },
+  "dependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-fs-local": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-fs-patch": "0.3.0-rc.1"
+  }
+}
