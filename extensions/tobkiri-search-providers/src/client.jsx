@@ -14,7 +14,7 @@ function Icon({ size }) {
 }
 
 function Desk() {
-  const [info, update] = useState(null)
+  const [snapshot, update] = useState(null)
   const [preview, review] = useState(null)
   const [mode, select] = useState('one')
   const [result, show] = useState(null)
@@ -23,13 +23,19 @@ function Desk() {
   const [now, tick] = useState(Date.now)
   const active = useRef(null)
   const notice = useRef(null)
-  const primary = info?.rows.find(row => row.name === info.primary)
-  const other = info?.rows.find(row => row.name !== info.primary)
+  // Keep the draft mounted, not the old selection or balance on display.
+  const info = snapshot?.outdated ? null : snapshot
+  const primary = snapshot?.rows.find(row => row.name === snapshot.primary)
+  const other = snapshot?.rows.find(row => row.name !== snapshot.primary)
+  const standard = info?.rows.find(row => row.name === info.standard)
+  const pairReady = snapshot?.pair && other?.ready
+  const unavailable = mode !== 'one' && !pairReady
   async function request(input, refresh = false) {
     if (active.current) return
     const controller = new AbortController()
     active.current = controller
     block(true)
+    if (input.op === 'status') update(last => last && { ...last, outdated: true })
     if (!refresh) warn('')
     if (input.op !== 'status') show(null)
     if (input.op === 'confirm' || input.op === 'cancel') review(null)
@@ -91,23 +97,26 @@ function Desk() {
           <p>登録済み · {!row.enabled ? '無効' : row.ready ? '専用キー設定済み' : '専用キー未確認'}</p>
           <small>直近の試行：{row.seen === null ? '未確認' : <>
             {findings[row.status]} · {new Date(row.seen).toLocaleTimeString('ja-JP')}
-            {(row.stale || now - row.seen >= 300000) && ' · 古い情報'}
+            {(row.stale || now < row.seen || now - row.seen >= 300000) && ' · 古い情報'}
           </>}</small>
         </article>)}
       </div>
-      {info && <p>標準検索：{info.standard ? info.standard + ' の単独検索のみ許可' : '本拡張からの自動送信なし'}。
+      {snapshot?.outdated && <p role="status">{busy ? '状態を確認中…' : '現在の送信先と残り回数は未確認です。状態を更新してください。'}</p>}
+      {info && <p>標準検索の設定：{standard ? standard.title + ' の単独検索のみ許可' : '本拡張からの自動送信なし'}。
+        {standard && standard !== primary && '現在の選択とは一致しません。'}
         登録やキーの有無だけでは、接続・課金状態は確認できません。</p>}
       {info && !primary && <p>プロファイルで許可し、標準の Web 検索設定で1社を選んでから「状態を更新」を押してください。</p>}
-      {primary && <form onSubmit={inspect} onChange={() => { show(null); warn('') }}>
-        <fieldset disabled={!!preview || busy || !primary.ready}>
+      {primary && <form hidden={!info} onSubmit={inspect} onChange={() => { show(null); warn('') }}>
+        <fieldset disabled={!info || !!preview || busy || !primary.ready}>
           <label>検索語<input name="query" required maxLength={240} autoComplete="off" spellCheck={false}/></label>
           <div className="tbsp-grid">
             <label>送信方法<select value={mode} onChange={e => select(e.target.value)}>
               {Object.entries(modes).map(([key, label]) => <option key={key} value={key}
-                disabled={key !== 'one' && (!info.pair || !other.ready)}>{label}</option>)}
+                disabled={key !== 'one' && !pairReady}>{label}</option>)}
             </select></label>
             <label>表示上限（1〜10）<input name="count" type="number" required min="1" max="10" defaultValue="5"/></label>
-            {mode !== 'one' && <>
+            {unavailable && <p>追加の送信先を確認できません。状態を更新するか、送信方法を選び直してください。</p>}
+            {mode !== 'one' && !unavailable && <>
               <label>追加の送信先<select key={other.id} name="second" required defaultValue="">
                 <option value="">選択してください</option><option value={other.name}>{other.title}</option>
               </select></label>
@@ -122,7 +131,7 @@ function Desk() {
               <option value="">指定なし</option><option value="JP">日本</option><option value="US">米国</option>
             </select></label>
           </div>
-          <button disabled={!info.quota.remaining}>送信内容を確認</button>
+          <button disabled={!info?.quota.remaining || unavailable}>送信内容を確認</button>
         </fieldset>
       </form>}
       {preview && <aside ref={notice}>
