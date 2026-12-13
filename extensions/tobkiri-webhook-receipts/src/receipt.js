@@ -19,13 +19,37 @@ export function candidates(list, spaces) {
 function witness(message) {
   const s = message?.source
   if (message?.role !== 'user' || !textId(message.id) || s?.kind !== 'webhook' || s.form !== 'notice' ||
-      ![s.provider, s.source, s.deliveryId, s.ruleId].every(textId) || !Array.isArray(message.content) ||
+      ![s.provider, s.source, s.deliveryId, s.ruleId, s.summary].every(textId) || !Array.isArray(message.content) ||
       message.content.length !== 1 || message.content[0]?.type !== 'text' ||
       typeof message.content[0].text !== 'string' || !message.content[0].text.trim()) return
   return {
     delivery: JSON.stringify([s.provider, s.source, s.deliveryId]),
-    rule: s.ruleId, id: message.id, prompt: message.content[0].text,
+    rule: s.ruleId, summary: s.summary, id: message.id, prompt: message.content[0].text,
   }
+}
+
+// Inspect tags and the saved terminal marker, never reconstruct deltas, arguments or reasoning.
+// A missing finish may default to "stop" in the live assembler. It is not evidence here.
+const runs = new Set(['text-chunks', 'reasoning-chunks', 'tool-call-chunks'])
+const chunks = new Set(['block-start', 'block-end', 'text-delta', 'reasoning-delta', 'tool-call-delta', 'usage'])
+function terminal(stream) {
+  if (!Array.isArray(stream)) return
+  const last = stream.at(-1)
+  if (last?.type !== 'chunk' || !Number.isSafeInteger(last.time) || last.chunk?.type !== 'finish' ||
+      stream.some((r, i) => i < stream.length - 1 &&
+        !(r?.type === 'chunk' ? chunks.has(r.chunk?.type) : runs.has(r?.type)))) return
+  const reason = last.chunk.reason
+  if (['stop', 'tool-calls'].includes(reason?.kind) && Object.keys(reason).length !== 1) return
+  return reason?.kind
+}
+
+function sameRoute(a, b) {
+  return textId(a?.provider) && textId(a.model) && a.provider === b?.provider && a.model === b.model
+}
+
+function hasTextRecord(stream) {
+  return stream.some(({ type, chunk, texts }) => (type === 'text-chunks' && Array.isArray(texts) && texts.length) || (type === 'chunk' &&
+    (chunk?.type === 'text-delta' || (chunk?.type === 'block-end' && chunk.block?.type === 'text'))))
 }
 
 // Deliberately narrow trace: a single next-turn insertion into an empty queue,
@@ -45,12 +69,15 @@ function project(sessionId, snapshot) {
 
   const row = { sessionId, cursor, status: 'unconfirmed' }
   let initial, open = false, step = 0, nextStep = 1, other = false
+  let request, context, settled = false, stopped = false, certain = true
+  const outputs = new Set()
   for (const [seq, record] of records.entries()) {
     const e = record?.event
     if (record?.type !== 'event' || e?.seq !== seq || typeof e.type !== 'string' ||
         e.data == null) return bare('unknown')
     const d = e.data
     if (e.type === 'session/end-seed') return bare('excluded')
+    if (open && e.surfaceOp !== undefined && e.surfaceOp !== 'append') certain = false
     if (e.type === 'agent/inbox/spliced') {
       if (!Array.isArray(d.inserted) || !['next-turn', 'next-step'].includes(d.target) ||
           !Number.isSafeInteger(d.start) || d.start < 0) return bare('unknown')
@@ -83,22 +110,60 @@ function project(sessionId, snapshot) {
       }
     } else if (e.type === 'user/message') {
       if (!initial) other = true
-      if (d.source?.kind !== 'webhook' && (!initial || d.id !== initial.id)) continue
+      if (d.source?.kind !== 'webhook' && (!initial || d.id !== initial.id)) {
+        // A steer can introduce a different task before this turn ends. A standard
+        // runtime snapshot is context, not another request.
+        if (initial && row.end === undefined && !(open && step && !settled && d.role === 'user' &&
+            d.source?.kind === 'runtime-context' && d.source.form === 'snapshot' &&
+            Array.isArray(d.source.sections) && e.surfaceOp === 'append')) certain = false
+        continue
+      }
       const message = witness(d)
       if (!initial || !message || message.id !== initial.id || message.delivery !== initial.delivery ||
-          message.rule !== initial.rule || message.prompt !== initial.prompt || e.surfaceOp !== 'append' ||
+          message.rule !== initial.rule || message.prompt !== initial.prompt || message.summary !== initial.summary ||
+          e.surfaceOp !== 'append' || e.sourceEventSeqs !== undefined ||
           !open || step !== 1 || row.status !== 'claimed') return bare('ambiguous')
       row.input = seq
       row.status = 'entered'
-    } else if (e.type === 'assistant/message' && open && row.input !== undefined) {
-      if (!step || d.turn !== 1 || d.step !== step) return bare('ambiguous')
-      delete row.reply
-      const blocks = d.message?.content
-      if (e.surfaceOp === 'append' && d.interrupted === undefined && d.message?.role === 'assistant' &&
-          d.message.source?.kind === 'model' && Array.isArray(blocks) && !blocks.some(b => b?.type === 'tool-call') &&
-          blocks.some(b => b?.type === 'text' && typeof b.text === 'string' && b.text.trim())) row.reply = seq
-    } else if (e.type === 'assistant/attempt' && open) {
-      delete row.reply
+    } else if (e.type === 'request/header' || e.type === 'request/context') {
+      if (row.end !== undefined) continue
+      if (!step || row.input === undefined || settled) certain = false
+      if (e.type === 'request/header') {
+        if (request ? !['change', 'series'].includes(d.reason) : d.reason !== 'initial') certain = false
+        request = d.header?.config
+      } else {
+        if (!sameRoute(request, d)) certain = false
+        context = d
+      }
+    } else if (e.type === 'assistant/message' || e.type === 'assistant/attempt') {
+      if (!initial) { other = true; continue }
+      if (row.end !== undefined && Number.isSafeInteger(d.turn) && d.turn > 1) continue
+      if (!open || !step || d.turn !== 1 || d.step !== step) return bare('ambiguous')
+      if (row.input === undefined) { certain = false; continue }
+      const finish = terminal(d.stream)
+      if (settled || !sameRoute(request, context) || e.sourceEventSeqs !== undefined) certain = false
+      if (e.type === 'assistant/attempt') {
+        // Only a retry followed by a committed message can still lead to success.
+        if (e.surfaceOp !== undefined || !['error', 'aborted'].includes(finish)) certain = false
+        continue
+      }
+      settled = true
+      const m = d.message
+      if (e.surfaceOp !== 'append' || d.interrupted !== undefined || m?.role !== 'assistant' ||
+          !textId(m.id) || m.id === initial.id || outputs.has(m.id) || m.source?.kind !== 'model' ||
+          !sameRoute(context, m.source) || !Array.isArray(m.content)) {
+        certain = false
+        continue
+      }
+      outputs.add(m.id)
+      const tools = m.content.some(b => b?.type === 'tool-call')
+      stopped = !tools && finish === 'stop'
+      // In particular max-tokens is sticky, even if a later step stops normally.
+      if (!stopped && !(tools && finish === 'tool-calls')) certain = false
+      if (stopped && m.content.some(b => b?.type === 'text' && typeof b.text === 'string' && b.text.trim())) {
+        if (hasTextRecord(d.stream)) row.reply = seq
+        else certain = false
+      }
     } else if (!initial) {
       if (e.type === 'turn/start') other = true
     } else if (e.type === 'turn/start') {
@@ -111,18 +176,25 @@ function project(sessionId, snapshot) {
       if (!open || d.turn !== 1) return bare('ambiguous')
       if (e.type === 'step/start') {
         if (step || d.step !== nextStep++) return bare('ambiguous')
+        if (stopped) certain = false // Entering another step after a stop requires fresh input.
         step = d.step
+        settled = stopped = false
         delete row.reply
       } else if (e.type === 'step/end') {
         if (!step || d.step !== step) return bare('ambiguous')
+        if (!settled) certain = false
         step = 0
       } else {
         if (step) return bare('ambiguous')
         open = false
         row.end = seq
         const kind = d.reason?.kind
-        if (row.status === 'entered') row.status = outcomes.has(kind) ? kind : 'unknown'
-        else if (row.status === 'claimed') {
+        if (row.status === 'entered') {
+          row.status = outcomes.has(kind) ? kind : 'unknown'
+          if (kind === 'completed' && (!certain || !stopped || Object.keys(d.reason).length !== 1)) {
+            row.status = 'unknown'
+          }
+        } else if (row.status === 'claimed') {
           row.status = ['aborted', 'blocked', 'error', 'interrupted'].includes(kind) ? kind : 'notEntered'
         }
       }

@@ -62,7 +62,8 @@ export function apply(ctx) {
 
 function Receipt({ row, n }) {
   return <li data-state={row.status}>
-    <header><h3>記録 {n}</h3><strong>{labels[row.status]}</strong></header>
+    <header><h3>記録 {n}</h3><strong>{row.status === 'unknown' && row.end != null
+      ? '終了記録あり・実行結果との対応は不明' : labels[row.status]}</strong></header>
     <code>{row.sessionId}</code>
     {row.inbox != null && <dl>
       <dt>受信箱</dt><dd>記録 #{row.inbox}{row.removed != null && ' → 取消 #' + row.removed}</dd>
