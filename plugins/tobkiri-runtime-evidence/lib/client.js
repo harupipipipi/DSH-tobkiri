@@ -16,7 +16,8 @@ window.__ModuleLoader__.load({
       missing: ['未確認', 'この画面に観測結果がありません。'],
       unavailable: ['利用不可', '現在参照できる情報がありません。'],
       read_failed: ['失敗', '状態を読み取れませんでした。'],
-      previous: ['古い', '前の接続の情報は使っていません。新しい通知を待っています。'],
+      previous: ['古い', '前の接続の情報は使っていません。新しい世代での状態変化を待っています。'],
+      view_failed: ['失敗', '表示中の会話を判別できません。'],
       connected: ['実測で確認', 'この画面で Host のイベント接続が成立しました。'],
       reconnecting: ['復旧中', 'DSH が再接続を試みています。接続の確立は未確認です。'],
       disconnected: ['利用不可', 'この画面と Host の接続が切れています。'],
@@ -37,8 +38,9 @@ window.__ModuleLoader__.load({
       provider_failed: ['失敗', '一覧を取得できなかったプロバイダーがあります。'],
     };
 
-    function sessionCode(s) {
-      if (s?.removed) return 'removed';
+    function sessionCode(s, key) {
+      if (s?.sessionId !== key) return 'missing';
+      if (s.removed === true) return 'removed';
       if (s?.openState === 'error') return 'open_failed';
       if (s?.openState === 'loading') return 'loading';
       if (s?.openState !== 'open') return 'missing';
@@ -47,9 +49,9 @@ window.__ModuleLoader__.load({
         const code = s.promptError.error?.code;
         return code === 'session/writer-held' || code === 'session/agent-busy' ? 'session_busy' : 'send_failed';
       }
-      if (s.awaitingFirstTurn === true) return 'accepted';
-      if (s.running === true) return 'running';
-      return s.running === false ? 'idle' : 'missing';
+      if (s.removed !== false || s.promptError !== null || typeof s.running !== 'boolean' ||
+          typeof s.awaitingFirstTurn !== 'boolean' || (s.awaitingFirstTurn && s.running)) return 'missing';
+      return s.awaitingFirstTurn ? 'accepted' : s.running ? 'running' : 'idle';
     }
 
     function modelStatus(s) {
@@ -60,7 +62,8 @@ window.__ModuleLoader__.load({
       // never turns into success just because a different group was usable.
       const counts = '一覧 ' + s.groups.length + ' 組、取得失敗 ' + s.failures.length + ' 件';
       if (s.failures.length) return ['provider_failed', counts];
-      if (!s.current || typeof s.routable !== 'boolean') return ['no_selection', counts];
+      if (s.pending !== null || !s.current || typeof s.current !== 'object' ||
+          Array.isArray(s.current) || typeof s.routable !== 'boolean') return ['no_selection', counts];
       return [s.routable && s.groups.length ? 'configured' : 'unroutable', counts];
     }
 
@@ -70,39 +73,63 @@ window.__ModuleLoader__.load({
       const listeners = new Set();
       const seen = new WeakMap();
       let snapshot = {};
-      let route, directory, closed = false, established = false;
+      let route, directory, closed = false, newest = 0;
+      let wall, elapsed, era = 0;
 
-      function put(topic, code, note, at = Date.now()) {
-        const last = snapshot[topic];
-        if (last?.code === code && last.note === note && last.at === at) return;
-        snapshot = { ...snapshot, [topic]: { code, note, at } };
+      // A wall-clock correction cannot make an old observation fresh again.
+      // A second clock ages labels even when the wall clock stands still.
+      function clock() {
+        const at = Date.now();
+        const tick = globalThis.performance?.now?.() ?? at;
+        const valid = Number.isSafeInteger(at) && Math.abs(at) <= 8.64e15 && Number.isFinite(tick) && tick >= 0;
+        if (!valid || at < wall || tick < elapsed) era++;
+        wall = at;
+        elapsed = tick;
+        return { at: valid ? at : null, tick, era };
+      }
+
+      function publish(next) {
+        snapshot = next;
         for (const fn of listeners) fn();
       }
-      const clear = (topic, code = 'missing') => put(topic, code, undefined, null);
+      function put(topic, code, note, time = clock()) {
+        publish({ ...snapshot, [topic]: { code, note, at: time.at, tick: time.tick, era: time.era } });
+      }
+      const clear = (topic, code = 'missing') => put(topic, code, undefined, { at: null });
 
       // Re-read the current observable, never a callback payload. Keep only
       // the small, allowlisted projection. No-op notifications and reopening
       // the dialog cannot make old observations look younger.
       function follow(owner, topic, source, project) {
         let live = true;
-        function read(initial) {
+        function read() {
           if (!live || owner !== route || closed) return;
           const old = seen.get(source);
-          if (initial && old && old.generation !== owner.generation) {
+          let code, note;
+          try { [code, note] = project(source.getSnapshot()); }
+          catch {
+            // A failed read proves neither a change nor a refresh of the source.
+            if (live && owner === route && !closed && snapshot[topic]?.code !== 'read_failed') put(topic, 'read_failed');
+            return;
+          }
+          if (owner !== route || !live || closed) return;
+          // A retained store can emit again for unrelated changes after
+          // reconnect. Its first projection is only a baseline, not a receipt.
+          const same = old?.code === code && old.note === note;
+          if (old && (old.generation !== owner.generation || (old.pending && same))) {
+            if (old.generation === owner.generation && snapshot[topic]?.code === 'previous') return;
+            seen.set(source, { code, note, generation: owner.generation, pending: true });
             clear(topic, 'previous');
             return;
           }
-          let code, note;
-          try { [code, note] = project(source.getSnapshot()); }
-          catch { code = 'read_failed'; }
-          if (owner !== route || !live || closed) return;
-          const unchanged = old?.code === code && old.note === note && old.generation === owner.generation;
-          const at = unchanged ? old.at : Date.now();
-          seen.set(source, { code, note, at, generation: owner.generation });
-          put(topic, code, note, at);
+          const time = same ? old.time : clock();
+          if (!same) seen.set(source, { code, note, time, generation: owner.generation });
+          if (same && snapshot[topic]?.code === code && snapshot[topic].note === note &&
+              snapshot[topic].at === time.at && snapshot[topic].era === time.era) return;
+          put(topic, code, note, time);
         }
-        const off = source.subscribe(() => read(false));
-        read(true);
+        const off = source.subscribe(read);
+        read();
         return () => { live = false; off(); };
       }
 
@@ -113,7 +140,7 @@ window.__ModuleLoader__.load({
           const binding = ctx.sessions.binding(view.key);
           if (!binding || binding.ctx !== view.ctx) return () => {};
           let offSession, offModels;
-          try { offSession = follow(owner, 'session', binding.session, s => [sessionCode(s)]); }
+          try { offSession = follow(owner, 'session', binding.session, s => [sessionCode(s, view.key)]); }
           catch { put('session', 'read_failed'); }
           function watchModels() {
             let off;
@@ -140,32 +167,45 @@ window.__ModuleLoader__.load({
 
       function sync() {
         if (closed) return;
-        let state, generation, view;
+        let state, generation, view, viewFailed = false;
         try {
           state = connection.state.getSnapshot();
           generation = connection.generation.getSnapshot()?.id;
-          view = current.getSnapshot();
         } catch { state = 'error'; }
-        const connected = state === 'connected' && Number.isSafeInteger(generation) && generation > 0;
-        const code = connected ? 'connected' : state === 'connecting' ? 'reconnecting'
-          : state === 'disconnected' ? 'disconnected' : state === 'error' ? 'read_failed' : 'missing';
         const old = route;
-        if (old && old.code === code && old.generation === generation && old.view === view && old.directory === directory) return;
+        const ready = state === 'connected' && Number.isSafeInteger(generation) && generation > 0;
+        const connected = ready && (generation > newest || (generation === newest && old?.code === 'connected'));
+        const code = connected ? 'connected' : ready ? 'previous' : state === 'connecting' ? 'reconnecting'
+          : state === 'disconnected' ? 'disconnected' : state === 'error' ? 'read_failed' : 'missing';
+        if (connected) {
+          newest = generation;
+          try { view = current.getSnapshot(); }
+          catch { viewFailed = true; }
+        }
+        if (old && old.code === code && old.generation === generation && old.view === view &&
+            old.viewFailed === viewFailed && old.directory === directory) return;
         // Retire the old owner before disposing it: a queued observer or a
         // permission withdrawal cannot publish over the replacement.
-        route = { generation, code, view, directory };
+        const owner = { generation, code, view, viewFailed, directory };
+        route = owner;
         old?.release?.();
+        if (closed || route !== owner) return;
+        // Retire the two dependent rows in the very same frame as the
+        // gateway transition, before any replacement subscriptions publish.
+        const pending = viewFailed ? 'view_failed' : connected ? (view?.key ? 'unavailable' : 'missing')
+          : newest ? 'previous' : 'missing';
+        const inactive = { code: pending, ...(viewFailed ? clock() : { at: null }) };
+        const next = { ...snapshot, session: inactive, models: inactive };
         if (old?.code !== code || old.generation !== generation) {
-          if (code === 'missing') clear('gateway');
-          else put('gateway', code);
+          next.gateway = { code, ...(code === 'missing' || code === 'previous' ? { at: null } : clock()) };
         }
-        if (connected) established = true;
-        const pending = connected ? (view?.key ? 'unavailable' : 'missing') : established ? 'previous' : 'missing';
-        clear('session', pending);
-        clear('models', pending);
-        if (connected && view?.key) {
-          try { route.release = watchSession(route); }
-          catch { put('session', 'read_failed'); }
+        publish(next);
+        if (!closed && route === owner && connected && view?.key) {
+          try {
+            const release = watchSession(owner);
+            if (closed || route !== owner) release?.();
+            else owner.release = release;
+          } catch { if (route === owner) put('session', 'read_failed'); }
         }
       }
 
@@ -174,6 +214,7 @@ window.__ModuleLoader__.load({
       return {
         subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
         getSnapshot: () => snapshot,
+        clock,
         attach(value) { directory = value; sync(); },
         mounted() { if (!closed) put('page', 'mounted'); },
         dispose() {
@@ -213,19 +254,22 @@ window.__ModuleLoader__.load({
     `;
 
     function row(topic, item, now) {
-      const [title, source, guide] = topics[topic];
+      const [title, usual, guide] = topics[topic];
       const { code, note, at } = item ?? { code: 'missing', at: null };
+      const source = code === 'view_failed' ? 'uiSession.adapter.current' :
+        code === 'previous' ? topics.gateway[1] : usual;
       const [label, message] = reasons[code];
-      const stale = at !== null && (now < at || now - at >= lifetime);
-      const tone = stale || code.endsWith('_failed') || code === 'previous' || code === 'session_busy' ? 'warning'
+      const untimed = item?.era !== undefined && (at === null || now.at === null);
+      const stale = at !== null && (now.era !== item.era || now.at - at >= lifetime || now.tick - item.tick >= lifetime);
+      const tone = untimed || stale || code.endsWith('_failed') || code === 'previous' || code === 'session_busy' ? 'warning'
         : code === 'connected' || code === 'running' ? 'observed' : 'plain';
       const stamp = at === null ? null : new Date(at).toISOString();
       return h('div', { key: topic, 'data-tone': tone },
         h('details', null,
-          h('summary', null, h('span', null, title), h('span', null, stale ? '古い' : label)),
-          h('p', null, stale ? '前回の表示：' + label + '。' + message : message),
+          h('summary', null, h('span', null, title), h('span', null, untimed ? '時刻不明' : stale ? '古い' : label)),
+          h('p', null, untimed ? '観測の新しさを確認できません。' : stale ? '前回の表示：' + label + '。' + message : message),
           note && h('p', null, note),
-          h('small', null, '出所：' + source + ' · ' + code), h('small', null, guide)),
+          h('small', null, (code === 'missing' || code === 'unavailable' ? '参照先：' : '出所：') + source + ' · ' + code), h('small', null, guide)),
         stamp ? h('time', { dateTime: stamp }, '観測 ' + stamp.slice(0, 19).replace('T', ' ') + ' UTC')
           : h('small', null, '観測時刻なし'));
     }
@@ -238,7 +282,7 @@ window.__ModuleLoader__.load({
         const timer = setInterval(tick, 1000);
         return () => clearInterval(timer);
       }, []);
-      const now = Date.now();
+      const now = evidence.clock();
       return Object.keys(topics).map(key => row(key, snapshot[key], now));
     }
 
