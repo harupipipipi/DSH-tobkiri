@@ -197,7 +197,8 @@
         (result.revision ? ' ・ 受領版 ' + result.revision : '');
       log.prepend(row);
       if (log.children.length > 6) log.lastElementChild.remove();
-      cases.disabled = false;
+      cases.disabled = result.code === 'closed';
+      if (cases.disabled) info.textContent = '停止済み ・ 表示は試験履歴です。再開するには「停止して消去」を選んでください。';
     }
     for (const button of cases.querySelectorAll('button')) button.onclick = () => simulate(button.value);
     stop.onclick = reset;
@@ -238,7 +239,7 @@
       '<button value="old">受領期限外</button></fieldset>',
       '<section><h2>受領 <span id="count">0</span> 件 ・ 返信なし</h2>',
       '<ol id="log" aria-live="polite"></ol><small>直近 6 件の判定です。受領版はこの試験内の連番です。',
-      '開始以降に届いた、発生から 120 秒未満の新着を判定します。停止時に記録を消去します。返信期限を判定するものではありません。</small></section>',
+      '試験開始より後に発生し、判定時に発生から 120 秒未満の新着だけが対象です。「停止して消去」で記録を消去します。返信期限を判定するものではありません。</small></section>',
       '<script nonce="' + nonce + '">' + source + '</script></body></html>',
     ].join('');
   }
