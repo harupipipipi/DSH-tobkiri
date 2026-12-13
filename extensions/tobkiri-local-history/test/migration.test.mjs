@@ -250,3 +250,189 @@ test('racing creates cannot both register, even when both stat calls see an empt
   assert.equal(f.sessions.size, 1);
   assert.equal(f.workspace.sessionIds.length, 1);
 });
+
+// Fixed owner-store JSON only. No history file, image loading, Host, session creation or transport.
+function previewData(count = 4) {
+  function make(id) {
+    const messages = Array.from({ length: count }, (_, i) => ({
+      id: 'm' + i, parent_id: i ? 'm' + (i - 1) : null,
+      role: i % 2 ? 'assistant' : 'user', status: 'complete', content: id + '-body-' + i,
+    }));
+    messages[0].content = [
+      { type: 'text', text: id + '-body-0' },
+      { type: 'image_url', image_url: { url: '' } },
+      { type: 'image_url', image_url: { url: null } },
+    ];
+    const last = messages.pop();
+    messages.splice(1, 0, last);
+    messages.push({ ...last, id: 'other', content: 'sibling-body' });
+    return { id, title: id, current_node_id: last.id, messages };
+  }
+  return { version: 'rumi.conversation-store.v1', profile_id: 'synthetic', conversations: { A: make('A'), B: make('B') } };
+}
+
+test('preview-only: preserve selected order and missing slots; reject over-limit rows independently', async () => {
+  const input = previewData(600), before = JSON.stringify(input);
+  const plan = await index(input)[0].preview();
+  assert.equal(JSON.stringify(input), before);
+  assert.equal(plan.rows.length, 600);
+  assert.equal(plan.rows.at(-1).pos, 2);
+  assert.equal(plan.rows[0].missing, 2);
+  assert.equal(plan.offBranch, 1);
+  assert.deepEqual(plan.rows.map(r => r.text), Array.from({ length: 600 }, (_, i) => 'A-body-' + i));
+  assert.equal(index(previewData(602))[0], null);
+  const small = previewData();
+  small.conversations.A.messages[1].content = 'a'.repeat(16384);
+  assert.equal((await index(small)[0].preview()).rows.at(-1).text.length, 16384);
+  small.conversations.A.messages[1].content += 'b';
+  const choices = index(small);
+  await assert.rejects(choices[0].preview());
+  assert.equal((await choices[1].preview()).rows.length, 4);
+  for (const row of small.conversations.B.messages) row.parent_id = null;
+  assert.deepEqual((await index(small)[1].preview()).rows.map(row => row.pos), [1, 2]);
+  const total = previewData(64);
+  for (const row of total.conversations.A.messages) row.content = 'a'.repeat(8192);
+  await assert.rejects(index(total)[0].preview()); // 512 KiB before title and row metadata
+});
+
+// Drive the packaged client with only its synchronous hooks, an inert policy label and observable snapshots.
+async function previewScreen({ policy, digest = (...args) => crypto.subtle.digest(...args) } = {}) {
+  const { runInNewContext } = await import('node:vm');
+  const { readFile } = await import('node:fs/promises');
+  const source = await readFile(new URL('../lib/client.cjs', import.meta.url), 'utf8');
+  const item = { workspaceId: 'local', path: 'sample', title: 'Fixture' };
+  function store(snapshot) {
+    const listeners = new Set();
+    return { getSnapshot: () => snapshot, subscribe: f => { listeners.add(f); return () => listeners.delete(f); },
+      publish(next) { snapshot = next; for (const f of [...listeners]) f(); }, listeners };
+  }
+  const generation = store({ id: 1 }), list = store({ items: [item] });
+  let plugin, overlay, menu, cursor, cells;
+  const frame = [], panel = [], effects = [], cleanups = [], decoded = [], reads = [];
+  const slot = init => cells[cursor++] ??= { current: init };
+  const React = {
+    createElement(type, props, ...children) {
+      if (type === 'dialog') props.ref.current = { showModal() {}, close() {} };
+      if (props?.plan) return type(props);
+      return { type, props, children };
+    },
+    useRef: slot, useState(init) { const s = slot(init); return [s.current, value => { s.current = value; }]; },
+    useCallback: fn => fn, useSyncExternalStore: (_, read) => read(),
+    useLayoutEffect(fn) { if (!slot(false).current) { cells[cursor - 1].current = true; effects.push(fn); } },
+  };
+  const render = (state, fn, props) => {
+    cells = state; cursor = 0;
+    const tree = fn(props);
+    for (const effect of effects.splice(0)) cleanups.push(effect());
+    return tree;
+  };
+  runInNewContext(source, {
+    TextEncoder, TextDecoder: class extends TextDecoder {
+      decode(bytes) { reads.push(bytes.byteLength); return super.decode(bytes); }
+    }, crypto: { subtle: { digest } },
+    JSON: { stringify: JSON.stringify, parse(s) { if (s.includes('-body-')) decoded.push(s); return JSON.parse(s); } },
+    window: { __ModuleLoader__: { load: definition => { plugin = definition.factory(() => React); } } },
+  });
+  const ctx = {
+    connection: { generation }, workspaces: { list },
+    remote: { $host: { isLoopback: true }, $mount() {}, tobkiriLocalHistory: {
+      policy: async () => { if (policy) await policy; return { ok: true, value: 'read-only:' + 'a'.repeat(64) }; },
+    } },
+    on() {}, inject: (_, fn) => fn(ctx), remoteAccess: { whenAccess: (_, fn) => [...fn()] },
+    contextMenus: { register: entry => { menu = entry; } },
+    slots: { inject: (_, fn) => fn(), register: (_, component) => { overlay = component; } },
+  };
+  await plugin.apply(ctx);
+  render(frame, overlay);
+  const action = menu.resolve(item)[0];
+  action.run();
+  const view = () => {
+    const node = render(frame, overlay);
+    return node && render(panel, node.type, node.props);
+  };
+  view();
+  await new Promise(resolve => setImmediate(resolve));
+  const flatten = n => Array.isArray(n) ? n.flatMap(flatten) : n?.children ? [n, ...flatten(n.children)] : [n];
+  const control = type => flatten(view()).find(n => n?.type === type || n?.props?.type === type)?.props;
+  const data = new TextEncoder().encode(JSON.stringify(previewData()));
+  return { generation, list, item, view, action, control, decoded, reads, data,
+    text: () => flatten(view()).filter(x => typeof x === 'string').join(''),
+    pick: (size = data.length, arrayBuffer = async () => data.buffer) =>
+      control('file').onChange({ target: { files: [{ size, arrayBuffer }] } }),
+    inspect: value => control('select').onChange({ target: { value } }),
+    cleanup: () => cleanups.reverse().forEach(fn => fn?.()),
+  };
+}
+
+test('preview-only: user selection supersedes a pending branch before any stale body is decoded', async () => {
+  const wait = Promise.withResolvers();
+  let first = true;
+  const f = await previewScreen({ digest: async (...args) => {
+    if (first) { first = false; await wait.promise; }
+    return crypto.subtle.digest(...args);
+  } });
+  await f.pick();
+  const previous = f.inspect('0');
+  await f.inspect('1');
+  wait.resolve(); await previous;
+  assert.match(f.text(), /B-body-3/);
+  assert.match(f.text(), /欠損 2 件/);
+  assert.doesNotMatch(f.text(), /A-body-|sibling-body/);
+  assert.equal(f.decoded.some(s => s.includes('A-body-')), false);
+  f.cleanup();
+});
+
+test('preview-only: losing a generation hides a checked preview before any reset or reconnection', async () => {
+  const f = await previewScreen();
+  await f.pick(); await f.inspect('0');
+  f.control('checkbox').onChange({ target: { checked: true } });
+  assert.equal(f.control('checkbox').checked, true);
+  await f.inspect('1');
+  assert.equal(f.control('checkbox').checked, false);
+  f.control('checkbox').onChange({ target: { checked: true } });
+  f.generation.publish(undefined);
+  assert.equal(!!f.view(), false);
+  f.generation.publish({ id: 2 });
+  f.action.run();
+  assert.equal(!!f.view(), false);
+  f.cleanup();
+  assert.equal(f.generation.listeners.size + f.list.listeners.size, 0);
+});
+
+test('preview-only: workspace removal and immediate return cannot restore the prior selection', async () => {
+  const f = await previewScreen();
+  await f.pick(); await f.inspect('1');
+  f.list.publish({ items: [{ ...f.item }] });
+  assert.match(f.text(), /B-body-3/);
+  f.list.publish({ items: [] });
+  f.list.publish({ items: [f.item] });
+  assert.equal(!!f.view(), false);
+  f.cleanup();
+});
+
+test('preview-only: a delayed label from an older screen cannot enable the local picker', async () => {
+  const wait = Promise.withResolvers();
+  const f = await previewScreen({ policy: wait.promise });
+  assert.equal(f.control('file'), undefined);
+  f.generation.publish({ id: 2 });
+  wait.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(!!f.control('file'), false);
+  f.cleanup();
+});
+
+test('preview-only: cancelled selection stops even before effect disposal; late bytes are not decoded', async () => {
+  const f = await previewScreen();
+  let oversized = 0;
+  await f.pick(16 * 1024 * 1024 + 1, () => { oversized++; });
+  assert.equal(oversized, 0);
+  assert.match(f.text(), /16 MiB/);
+  const wait = Promise.withResolvers();
+  const pending = f.pick(f.data.length, () => wait.promise);
+  f.control('button').onClick();
+  wait.resolve(f.data.buffer);
+  await pending;
+  assert.equal(!!f.view(), false);
+  assert.equal(f.reads.length, 0);
+  f.cleanup();
+});

@@ -18,6 +18,8 @@ dsh --profile web --host 127.0.0.1 --no-open
 4. 保存先と対象を確認してチェックを入れ、**選択した枝を移行**を押して初めて選択結果を同じ DSH ホストに渡します。保存領域は同じ DSH ホームの他のプロファイルと共有される場合があります。機密を分ける必要がある場合は専用ホームを使ってください。
 5. 一覧の「移行記録: …」を開き、自分で続きを入力します。自動で開く・送信する・以前のツールを再実行することはありません。本文は元の発言者に対応する未信頼の引用です。**後で送信すると履歴と画像が利用モデルに渡り得ます**。引用は権限付与や安全境界ではありません。機密や不審な指示がないことを確認してください。
 
+保存前に [接続が切れるか世代が変わった](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/connection/src/client/index.ts#L61-L67) 場合、または移行先の一覧から同じ ID・名前・パスの組がなくなった場合、確認画面を閉じます。再接続や作業場所の復帰で選択やチェックは戻りません。移行先を選び直してください。選択変更・取消の前に始まった読み込みが後から終わっても、その結果を新しいプレビューに使いません。
+
 ## 対象範囲
 
 - [本人用ストア v1](https://github.com/harupipipipi/tobkiri/blob/afab1692b316a80856c1ee5093b00f7c1a9519d3/tobkiri_runtime/ecosystem/rumi_conversation_store_pack/runtime/store.py#L867-L932)（`rumi.conversation-store.v1`）の UTF-8 JSON、16 MiB、1,000 会話、各 10,000 ノード、全体 30 万構文要素まで。単一ファイルなのでブラウザは選択したファイル全体のバイトと構文を読み、一覧用のタイトル・識別子・親子リンクを取り出します。本文は発言ごとの範囲だけを控え、選んだ枝だけ復号します。自動検索、旧フォルダーの探索、元ファイルの変更はしません。
@@ -38,6 +40,8 @@ dsh --profile web --host 127.0.0.1 --no-open
 ## 再現テスト
 
 ```sh
+# 固定した v1 JSON と画面の模擬イベントのみ。保存や実接続の検証ではありません。
+node --test --test-name-pattern='^preview-only:' test/migration.test.mjs
 node --test test/migration.test.mjs
 # 公式 npm 版 0.3.0-rc.1 一式と Playwright が解決できる独立したテスト環境でのみ
 DSH_RUNTIME=/path/to/npm-prefix CHROMIUM=/path/to/chromium node --test test/web.test.mjs

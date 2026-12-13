@@ -221,12 +221,14 @@
           selected.reverse();
         }
         check(selected.length >= 2 && selected.length <= 600 && selected.length % 2 === 0);
-        return { name, count: selected.length, async preview() {
+        return { name, count: selected.length, async preview(stillSelected = () => true) {
           const source = await digest([version, profile, key]);
+          check(stillSelected());
           const rows = [];
           for (const [i, { message, token, pos }] of selected.entries()) {
             check(scalar(message.get('role')) === (i % 2 ? 'assistant' : 'user'));
             const ref = await digest([source, token]);
+            check(stillSelected()); // Selection may have changed during the digest. Do not decode the old body.
             rows.push({ ref, pos, ...projectContent(message, scalar, i % 2 === 0) });
           }
           return validate({ source, title: name, rows, offBranch: messages.length - rows.length });
@@ -308,34 +310,58 @@
       function install(ctx) {
         let show, interrupt;
         const list = ctx.workspaces.list;
+        const connection = ctx.connection.generation;
+        const current = target => connection.getSnapshot()?.id === target.epoch &&
+          list.getSnapshot().items.some(item => item.workspaceId === target.workspaceId &&
+            item.path === target.path && item.title === target.title);
         const service = ctx.remote.tobkiriLocalHistory;
         function Dialog({ destination, close }) {
           const ref = React.useRef(null), generation = React.useRef(0), lock = React.useRef(false);
+          const closed = React.useRef(false);
           const [access, setAccess] = React.useState(null), [choices, setChoices] = React.useState([]);
           const [state, setState] = React.useState({}), [checked, approve] = React.useState(false);
           const { busy, plan, outcome, error } = state;
-          const snapshot = React.useSyncExternalStore(React.useCallback(fn => list.subscribe(fn), []), () => list.getSnapshot());
-          const active = snapshot.items.some(item => item.workspaceId === destination.workspaceId &&
-            item.path === destination.path && item.title === destination.title);
+          const open = () => !closed.current && current(destination);
+          const active = open();
+          const valid = turn => generation.current === turn && open();
+          function dismiss() {
+            if (busy) return;
+            closed.current = true;
+            generation.current++;
+            close();
+          }
           React.useLayoutEffect(() => {
             const dialog = ref.current;
             dialog.showModal();
             let live = true;
-            interrupt = () => {
+            closed.current = false;
+            const invalidate = () => {
+              if (!live) return;
               live = false;
+              closed.current = true;
               generation.current++;
               if (!lock.current) return close();
               // Discard the old workspace and transcript on reset. A committed
               // write may outlive its reply, so do not silently clear the warning.
               setState({ interrupted: true, outcome: { status: 'unconfirmed' } });
             };
-            void service.policy(destination.workspaceId).then(reply => {
-              if (live) setAccess(reply.ok ? reply.value : 'blocked');
-            }, () => { if (live) setAccess('blocked'); });
-            return () => { interrupt = undefined; live = false; generation.current++; dialog.close(); };
+            // A reset is only emitted on establishment. Watch loss immediately;
+            // an identical workspace reappearing must not revive the old preview.
+            interrupt = invalidate;
+            const watch = () => { if (!lock.current && !current(destination)) invalidate(); };
+            const offConnection = connection.subscribe(watch), offList = list.subscribe(watch);
+            watch();
+            if (live) void service.policy(destination.workspaceId).then(reply => {
+              if (live && open()) setAccess(reply.ok ? reply.value : 'blocked');
+            }, () => { if (live && open()) setAccess('blocked'); });
+            return () => {
+              if (interrupt === invalidate) interrupt = undefined;
+              live = false; closed.current = true; generation.current++;
+              offConnection(); offList(); dialog.close();
+            };
           }, []);
           async function select(event) {
-            if (lock.current) return;
+            if (lock.current || !open()) return;
             const turn = ++generation.current;
             const file = event.target.files[0];
             event.target.value = '';
@@ -343,32 +369,33 @@
             if (!file) return;
             try {
               check(file.size > 0 && file.size <= maxFile);
-              const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
-              if (generation.current === turn) setChoices(index(text));
+              const buffer = await file.arrayBuffer();
+              if (valid(turn)) setChoices(index(new TextDecoder('utf-8', { fatal: true }).decode(buffer)));
             } catch {
-              if (generation.current === turn) setState({ error: '本人用 v1 の JSON（16 MiB まで）を確認してください。' });
+              if (valid(turn)) setState({ error: '本人用 v1 の JSON（16 MiB まで）を確認してください。' });
             }
           }
           async function inspect(event) {
+            if (lock.current || !open()) return;
             const turn = ++generation.current;
             const value = event.target.value;
             approve(false); setState({});
             if (!value) return;
             try {
-              const plan = await choices[Number(value)].preview();
+              const plan = await choices[Number(value)].preview(() => valid(turn));
               for (const data of plan.rows.flatMap(row => row.images)) {
-                if (generation.current !== turn) return;
+                if (!valid(turn)) return;
                 const image = new Image();
                 image.src = imageSrc(data);
                 await image.decode();
               }
-              if (generation.current === turn) setState({ plan });
+              if (valid(turn)) setState({ plan, turn });
             } catch {
-              if (generation.current === turn) setState({ error: 'この会話の発言・添付・容量を確認できません。他の会話を選択できます。' });
+              if (valid(turn)) setState({ error: 'この会話の発言・添付・容量を確認できません。他の会話を選択できます。' });
             }
           }
           async function save() {
-            if (!checked || !active || !plan || lock.current) return;
+            if (!checked || !active || !plan || lock.current || !valid(state.turn)) return;
             lock.current = true;
             const turn = ++generation.current;
             setState({ busy: true }); setChoices([]); approve(false);
@@ -381,7 +408,7 @@
           }
           return h('dialog', { ref, className: 'tlh', 'aria-label': label, onCancel: e => {
             e.preventDefault();
-            if (!busy) close();
+            dismiss();
           } }, h('style', null, css), h('h2', null, label),
           !state.interrupted && h('p', null, '移行先：', h('strong', null, destination.title), ' · ', destination.path),
           outcome ? h('p', { role: 'status' }, results[outcome.status],
@@ -404,13 +431,13 @@
                     plan && h(Review, { plan }),
                     plan && h('label', null, h('input', { type: 'checkbox', checked, onChange: e => approve(e.target.checked) }),
                       '選択した枝と添付をこの作業場所に新規保存することを確認しました。')),
-          h('footer', null, h('button', { type: 'button', disabled: !!busy, onClick: close }, outcome ? '閉じる' : 'キャンセル'),
+          h('footer', null, h('button', { type: 'button', disabled: !!busy, onClick: dismiss }, outcome ? '閉じる' : 'キャンセル'),
             !outcome && h('button', { type: 'button', disabled: !active || !plan || !checked || !!busy, onClick: save }, '選択した枝を移行')));
         }
         function Overlay() {
           const [destination, set] = React.useState(null);
           React.useLayoutEffect(() => { show = set; return () => { show = undefined; }; }, []);
-          return destination && h(Dialog, { destination, close: () => set(null), key: destination.workspaceId });
+          return destination && h(Dialog, { destination, close: () => set(null), key: destination.epoch + ':' + destination.workspaceId });
         }
         ctx.remoteAccess.whenAccess(namespace + '/migrate', function* () {
           yield ctx.slots.inject('shell.overlay', () => ctx.slots.register({
@@ -418,11 +445,14 @@
           }, Overlay));
           yield ctx.contextMenus.register({
             id: 'tobkiri.local-history.workspace', target: 'workspace', order: 186,
-            observe: () => [list],
+            observe: () => [list, connection],
             resolve: ({ workspaceId }) => {
+              const epoch = connection.getSnapshot()?.id;
               const match = list.getSnapshot().items.find(entry => entry.workspaceId === workspaceId);
-              return match ? [{ id: 'migrateLocalHistory', label: label + '…',
-                run: () => show?.({ workspaceId, title: match.title, path: match.path }) }] : [];
+              if (!match || !Number.isSafeInteger(epoch)) return [];
+              const destination = { workspaceId, title: match.title, path: match.path, epoch };
+              return [{ id: 'migrateLocalHistory', label: label + '…',
+                run: () => { if (current(destination)) show?.(destination); } }];
             },
           });
         });
@@ -431,7 +461,7 @@
       return { inject: ['remote'], async apply(ctx) {
         if (!ctx.remote.$host.isLoopback) return;
         await ctx.remote.$mount(wire);
-        ctx.inject(['remote', 'remote.tobkiriLocalHistory', 'remoteAccess', 'workspaces', 'slots', 'contextMenus'], install);
+        ctx.inject(['connection', 'remote', 'remote.tobkiriLocalHistory', 'remoteAccess', 'workspaces', 'slots', 'contextMenus'], install);
       } };
     },
   });
