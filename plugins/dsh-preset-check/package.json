@@ -1,0 +1,22 @@
+{
+  "name": "dsh-tobkiri-preset-check",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Validate narrow local Agent preset changes without activating them",
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["lib", "cordis.patch.yml"],
+  "engines": { "dsh": ">=0.3.0-rc.1" },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web" }
+  },
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}
