@@ -11,7 +11,7 @@
   const index = n => Number.isSafeInteger(n) && n >= 0;
   const anchor = a => exact(a, ['turn', 'start', 'end', 'began', 'ended']) &&
     index(a.turn) && a.turn > 0 && index(a.start) && index(a.end) && a.end > a.start &&
-    index(a.began) && index(a.ended);
+    index(a.began) && index(a.ended) && a.ended >= a.began;
   const names = text => typeof text === 'string' && text.length <= 140 &&
     /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_-][a-z0-9_.-]{0,99}$/.test(text) &&
     !/-\/|--.*\/|\.\.|\.git$|[.]$|(?:github_pat_|gh[pousr]_|sk-|akia|token[_.-]|password[_.-]|secret[_.-])/i.test(text);
@@ -21,8 +21,20 @@
     (r.state === 'reference' ? r.op === 'commit' && hash(r.sha)
       : ['unknown', 'failed'].includes(r.state) && (r.op === 'push' || r.sha === null));
   const key = r => [r.at.start, r.op, r.repo, r.sha ?? ''].join(':');
-  const validRows = rows => Array.isArray(rows) && rows.length <= LIMIT && rows.every(row) &&
+  const validRows = rows => Array.isArray(rows) && rows.length <= LIMIT && Array.from(rows).every(row) &&
     new Set(rows.map(key)).size === rows.length;
+
+  // Key order may differ across the storage and wire codecs. Row order,
+  // both turn boundaries, the entire SHA and the manual state may not.
+  const point = at => at && [at.turn, at.start, at.end, at.began, at.ended];
+  const fields = r => [point(r.at), r.repo, r.sha, r.op, r.state, r.patch];
+  const sameRows = (a, b) => JSON.stringify(a.map(fields)) === JSON.stringify(b.map(fields));
+  function change(rows, action, item) {
+    const i = rows.findIndex(r => key(r) === key(item));
+    if (action === 'add') return i < 0 ? [...rows, item] : null;
+    if (action === 'remove' && i >= 0 && sameRows([rows[i]], [item])) return rows.filter((_, j) => i !== j);
+    return null;
+  }
 
   // A canonical GitHub commit URL is a user-provided label, not a receipt.
   // Deliberately don't let URL parsers coerce other authorities or dot segments.
@@ -49,12 +61,27 @@
 
   const scope = s => exact(s, ['sessionId', 'workspaceId']) && id(s.sessionId) && id(s.workspaceId);
   const read = s => exact(s, ['at']) && (s.at === null || anchor(s.at));
-  const mutation = m => exact(m, ['action', 'item', 'revision', 'confirmed']) &&
-    ['add', 'remove'].includes(m.action) && row(m.item) && digest(m.revision) && m.confirmed === true;
+  const mutation = m => exact(m, ['action', 'item', 'revision', 'confirmed', 'reviewedAt']) &&
+    row(m.item) && digest(m.revision) && m.confirmed === true &&
+    (m.reviewedAt === null || anchor(m.reviewedAt)) &&
+    (m.action === 'remove' || (m.action === 'add' && m.reviewedAt !== null &&
+      JSON.stringify(point(m.reviewedAt)) === JSON.stringify(point(m.item.at))));
   const view = v => exact(v, ['revision', 'rows']) && digest(v.revision) && validRows(v.rows);
-  const result = x => exact(x, ['status', 'view']) && (
-    ['current', 'saved', 'conflict', 'limit'].includes(x.status) ? view(x.view)
-      : ['blocked', 'unconfirmed'].includes(x.status) && x.view === null);
+  const result = x => x?.status === 'saved'
+    ? exact(x, ['status', 'view', 'previousRevision']) && digest(x.previousRevision) &&
+      view(x.view) && x.view.revision !== x.previousRevision
+    : exact(x, ['status', 'view']) && (['current', 'limit'].includes(x.status) ? view(x.view)
+      : ['blocked', 'unconfirmed', 'conflict'].includes(x.status) && x.view === null);
+  function acknowledge(before, action, item, response) {
+    const unknown = { status: 'unconfirmed', view: null };
+    if (!result(response) || response.status === 'current') return unknown;
+    if (response.status === 'limit' && (response.view.revision !== before.revision ||
+        !sameRows(response.view.rows, before.rows))) return unknown;
+    if (response.status !== 'saved') return response;
+    const expected = change(before.rows, action, item);
+    return expected && response.previousRevision === before.revision && sameRows(response.view.rows, expected)
+      ? response : unknown;
+  }
   function codec(name, check) {
     return { mode: 'strict', typeSymbol: pkg + '#' + name,
       create: () => ({ parse(value) { if (!check(value)) throw Error('Invalid reference'); return value; } }) };
@@ -66,7 +93,8 @@
   }
   const wire = { package: pkg, descriptors: [method('inspect', read), method('link', mutation)] };
   if (typeof window === 'undefined') {
-    module.exports = { wire, scope, read, mutation, parse, patchHead, row, anchor, validRows, key, LIMIT };
+    module.exports = { wire, scope, read, mutation, parse, patchHead, row, anchor, validRows, key, LIMIT,
+      point, fields, sameRows, change, acknowledge };
     return;
   }
 
@@ -150,20 +178,24 @@
         function Dialog({ sessionId, workspace, at, close }) {
           const ref = React.useRef(null);
           const live = React.useRef(false), lock = React.useRef(false);
+          const [invalid, invalidate] = React.useState(false);
           const [state, set] = React.useState({});
           const [removing, remove] = React.useState(null);
           const scope = { workspaceId: workspace.workspaceId, sessionId };
           const snapshot = React.useSyncExternalStore(React.useCallback(fn => list.subscribe(fn), []), () => list.getSnapshot());
-          const active = snapshot.items.some(w => w.workspaceId === scope.workspaceId &&
-            w.path === workspace.path && w.sessionIds.includes(sessionId));
+          const choices = snapshot.items.filter(w => w.sessionIds.includes(sessionId));
+          const active = !invalid && choices.length === 1 && choices[0].workspaceId === scope.workspaceId &&
+            choices[0].path === workspace.path && choices[0].createdAt === workspace.createdAt;
+          React.useLayoutEffect(() => { if (!active) invalidate(true); }, [active]);
           React.useLayoutEffect(() => {
             const dialog = ref.current;
             let valid = true;
             live.current = true;
             dialog.showModal();
+            if (!active) return () => { live.current = false; dialog.close(); };
             const fail = () => { if (valid) set({ status: 'blocked' }); };
             void api.inspect(scope, { at }).then(reply => {
-              if (valid && reply.ok) set(reply.value);
+              if (valid && reply.ok && result(reply.value) && reply.value.status === 'current') set(reply.value);
               else fail();
             }, fail);
             return () => { live.current = valid = false; dialog.close(); };
@@ -171,12 +203,12 @@
           async function send(action, item) {
             if (lock.current || !active || !state.view) return;
             lock.current = true;
-            set({ ...state, busy: true });
+            set({ view: state.view, busy: true });
             remove(null);
             let response = { status: 'unconfirmed' };
             try {
-              const reply = await api.link(scope, { action, item, revision: state.view.revision, confirmed: true });
-              if (reply.ok) response = reply.value;
+              const reply = await api.link(scope, { action, item, reviewedAt: at, revision: state.view.revision, confirmed: true });
+              if (reply.ok) response = acknowledge(state.view, action, item, reply.value);
             } catch { /* don't replay a mutation on a lost response */ }
             if (live.current) set(response);
             lock.current = false;
@@ -195,9 +227,9 @@
           const status = !active ? 'blocked' : state.status;
           const notice = {
             saved: '手動リンクを更新しました。Git 操作はしていません。',
-            blocked: '会話・作業場所・ターンの対応や権限を確認できません。表示を閉じてください。',
+            blocked: '会話・作業場所・ターンの対応や権限を確認できません。変更中だった場合は結果不明です。閉じて再確認してください。',
             unconfirmed: 'リンクの変更結果は不明です。再度開いて確認してください。',
-            conflict: '同じリンクがあるか、別の画面で変更されました。最新の一覧を確認してください。',
+            conflict: '同じリンクがあるか、会話・作業場所・一覧が変わりました。閉じてからもう一度確認してください。',
             limit: '1 会話につき 64 件までです。不要なリンクを解除してください。',
           }[status];
           return h('dialog', { ref, className: 'cge', 'aria-label': label,
@@ -253,7 +285,10 @@
           function open() {
             const options = list.getSnapshot().items.filter(w => w.sessionIds.includes(sessionId));
             warn(options.length !== 1);
-            if (options.length === 1) show({ context, workspace: options[0] });
+            if (options.length === 1) {
+              const { workspaceId, path, title, createdAt } = options[0];
+              show({ context, workspace: { workspaceId, path, title, createdAt } });
+            }
           }
           return h(React.Fragment, null,
             h('button', { type: 'button', ref: button, onClick: open, style: { cursor: 'pointer',

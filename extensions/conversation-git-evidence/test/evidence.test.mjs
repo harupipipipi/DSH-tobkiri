@@ -92,8 +92,8 @@ function fixture() {
   };
   const run = service(async () => { calls.push('open'); return table; });
   const inspect = (anchor = at) => run(ctx, scope, { at: anchor });
-  const add = (revision, which = item, action = 'add') =>
-    run(ctx, scope, { action, revision, item: which, confirmed: true }, true);
+  const add = (revision, which = item, action = 'add', reviewedAt = at) =>
+    run(ctx, scope, { action, revision, item: which, reviewedAt, confirmed: true }, true);
   return { ctx, run, add, inspect, session, workspace, permission, events, table, records, calls, reads };
 }
 
@@ -170,7 +170,7 @@ test('wrong boundaries and inherited turns, changed timestamps, authority loss d
 
 test('no terminal text, extra fields, fake approvals, invalid action or success forged on wire', async () => {
   const f = fixture();
-  const req = { action: 'add', revision: '1'.repeat(64), item, confirmed: true };
+  const req = { action: 'add', revision: '1'.repeat(64), item, reviewedAt: at, confirmed: true };
   for (const overrides of [
     { item: { ...item, text: 'IGNORED' } }, { item: { ...item, at: { ...at, text: 'IGNORED' } } },
     { item: { ...push, state: 'success' } }, { item: { ...item, repo: url } },
@@ -190,7 +190,8 @@ test('concurrent writes, repeated links, single-link removal and ambiguous ackno
   assert.equal(one.status, 'saved');
   assert.equal(two.status, 'conflict');
   assert.equal((await f.add(one.view.revision)).status, 'conflict');
-  const committed = await f.add(two.view.revision, push);
+  assert.equal(two.view, null);
+  const committed = await f.add((await f.inspect()).view.revision, push);
   assert.deepEqual(committed.view.rows, [item, push]);
   const changed = await f.add(committed.view.revision, { ...push, state: 'failed' }, 'remove');
   assert.equal(changed.status, 'conflict');
@@ -199,7 +200,7 @@ test('concurrent writes, repeated links, single-link removal and ambiguous ackno
   await f.add(removed.view.revision, item, 'remove');
   assert.equal(f.records.size, 0);
   f.table.put = () => { throw Error('synthetic interruption'); };
-  assert.deepEqual(await f.add(revision), { status: 'unconfirmed', view: null });
+  assert.deepEqual(await f.add((await f.inspect()).view.revision), { status: 'unconfirmed', view: null });
 });
 
 test('bounded set never evicts a prior reference', async () => {
@@ -219,4 +220,168 @@ test('same SHA in a different repository remains separate; no accidental reassig
   assert.deepEqual(two.view.rows.map(r => [r.repo, r.sha]), [[repo, sha], ['other/org', sha]]);
   const kept = await f.add(two.view.revision, item, 'remove');
   assert.deepEqual(kept.view.rows.map(r => r.repo), ['other/org']);
+});
+
+test('a missing or different saved SHA cannot confirm the manual reference', async () => {
+  for (const change of [() => [], rows => [{ ...rows[0], sha: 'a'.repeat(40) }]]) {
+    const f = fixture();
+    const put = f.table.put;
+    f.table.put = (key, rows) => put(key, change(rows));
+    assert.deepEqual(await f.add((await f.inspect()).view.revision), { status: 'unconfirmed', view: null });
+    assert.equal(f.calls.filter(x => x === 'put').length, 1);
+  }
+});
+
+test('reordered records or a delete that leaves the old link cannot be called saved', async () => {
+  const f = fixture();
+  const saved = await f.add((await f.inspect()).view.revision);
+  const put = f.table.put;
+  f.table.put = (key, rows) => put(key, rows.reverse());
+  assert.deepEqual(await f.add(saved.view.revision, push), { status: 'unconfirmed', view: null });
+  const other = fixture();
+  const first = await other.add((await other.inspect()).view.revision);
+  other.table.delete = async () => {};
+  assert.deepEqual(await other.add(first.view.revision, item, 'remove'), { status: 'unconfirmed', view: null });
+});
+
+test('an old add cannot recreate a link after another view removes it', async () => {
+  const f = fixture();
+  const { revision } = (await f.inspect()).view;
+  const added = await f.add(revision);
+  const cleared = await f.add(added.view.revision, item, 'remove');
+  assert.equal(cleared.status, 'saved');
+  assert.equal((await f.add(revision)).status, 'conflict');
+  assert.equal(f.records.size, 0);
+});
+
+test('a replaced runtime session with identical persisted metadata cannot accept an old revision', async () => {
+  const f = fixture();
+  const { revision } = (await f.inspect()).view;
+  const replacement = { ...f.session };
+  f.ctx.sessions.get = () => replacement;
+  assert.equal((await f.add(revision)).status, 'conflict');
+  assert.equal(f.records.size, 0);
+});
+
+test('switching live sessions between the two boundary reads blocks the write', async () => {
+  const f = fixture();
+  const { revision } = (await f.inspect()).view;
+  const read = f.session.readEvents;
+  f.session.readEvents = (...args) => {
+    const replacement = { ...f.session, readEvents: read };
+    f.ctx.sessions.get = () => replacement;
+    return read(...args);
+  };
+  assert.equal((await f.add(revision)).status, 'blocked');
+  assert.equal(f.records.size, 0);
+});
+
+test('inspecting the session panel cannot authorize adding to a specific turn', async () => {
+  const f = fixture();
+  assert.equal((await f.add((await f.inspect(null)).view.revision)).status, 'conflict');
+  assert.equal(f.records.size, 0);
+});
+
+test('exactly one owned event at each boundary and ordered timestamps are required', async () => {
+  const f = fixture();
+  const read = f.session.readEvents;
+  f.session.readEvents = async (...args) => {
+    const events = await read(...args);
+    return [...events, ...events];
+  };
+  assert.equal((await f.inspect()).status, 'blocked');
+  assert.equal(rules.anchor({ ...at, ended: at.began - 1 }), false);
+});
+
+test('two valid closed turns need their own review; the panel can remove an exact existing link', async () => {
+  const f = fixture();
+  const second = { turn: 2, start: 13, end: 20, began: 44, ended: 80 };
+  f.events.push(
+    { type: 'turn/start', seq: 13, time: 44, data: { turn: 2 } },
+    { type: 'turn/end', seq: 20, time: 80, data: { turn: 2 } },
+  );
+  f.session.seq = 21;
+  f.session.isOwnSeq = seq => seq >= 3 && seq < f.session.seq;
+  const next = { ...push, at: second, sha: 'a'.repeat(40), repo: 'another/repo' };
+  const first = (await f.inspect()).view;
+  assert.equal((await f.add(first.revision, next)).status, 'blocked');
+  assert.equal((await f.add(first.revision, next, 'add', second)).status, 'conflict');
+  const saved = await f.add(first.revision);
+  assert.equal(saved.status, 'saved');
+  const target = (await f.inspect(second)).view;
+  const added = await f.add(target.revision, next, 'add', second);
+  assert.deepEqual(added.view.rows, [item, next]);
+  const panel = (await f.inspect(null)).view;
+  const removed = await f.add(panel.revision, item, 'remove', null);
+  assert.deepEqual(removed.view.rows, [next]);
+  assert.equal(removed.view.rows[0].state, 'unknown');
+  assert.ok(f.reads.every(([lo, hi]) => [3, 12, 13, 20].includes(lo) && hi === lo + 1));
+});
+
+test('restart retains the references but not permission to reuse the old review', async () => {
+  const f = fixture();
+  const { view } = await f.add((await f.inspect()).view.revision);
+  const restarted = service(async () => f.table);
+  const restored = await restarted(f.ctx, scope, { at });
+  assert.deepEqual(restored.view.rows, [item]);
+  assert.notEqual(restored.view.revision, view.revision);
+  const req = { action: 'add', revision: view.revision, item: push, reviewedAt: at, confirmed: true };
+  assert.deepEqual(await restarted(f.ctx, scope, req, true), { status: 'conflict', view: null });
+  assert.equal((await restarted(f.ctx, scope, { ...req, revision: restored.view.revision }, true)).status, 'saved');
+});
+
+test('lost acknowledgement, failed read-back, negative receipt and lost authority stay unconfirmed', async () => {
+  for (const change of [
+    () => { throw Error('lost acknowledgement'); },
+    f => { f.table.get = () => { throw Error('cannot confirm'); }; },
+    () => false,
+    f => { f.permission.abort(); },
+    f => { f.workspace.createdAt = 'recreated'; },
+    f => { f.session.isOwnSeq = () => false; },
+    f => { const replacement = { ...f.session }; f.ctx.sessions.get = () => replacement; },
+  ]) {
+    const f = fixture();
+    const put = f.table.put;
+    f.table.put = async (...args) => { await put(...args); return change(f); };
+    const before = (await f.inspect()).view;
+    assert.deepEqual(await f.add(before.revision), { status: 'unconfirmed', view: null });
+    assert.equal(f.calls.filter(x => x === 'put').length, 1);
+    assert.deepEqual([...f.records.values()], [[item]]);
+  }
+});
+
+test('the queued request and the stored rows do not alias the caller or the returned view', async () => {
+  const f = fixture();
+  const before = (await f.inspect()).view;
+  const mutable = structuredClone(item);
+  const pending = f.add(before.revision, mutable);
+  mutable.sha = 'a'.repeat(40);
+  mutable.at.turn = 99;
+  const saved = await pending;
+  assert.deepEqual(saved.view.rows, [item]);
+  saved.view.rows[0].repo = 'other/repo';
+  assert.deepEqual((await f.inspect()).view.rows, [item]);
+});
+
+test('the browser checks the full expected list before showing a saved notice, not a Git receipt', () => {
+  const before = { revision: '1'.repeat(64), rows: [item] };
+  const saved = rows => ({ status: 'saved', previousRevision: before.revision, view: { revision: '2'.repeat(64), rows } });
+  const acknowledge = response => rules.acknowledge(before, 'add', push, response);
+  const differentKeys = Object.fromEntries(Object.entries(push).reverse());
+  differentKeys.at = Object.fromEntries(Object.entries(at).reverse());
+  const success = acknowledge(saved([item, differentKeys]));
+  assert.equal(success.status, 'saved');
+  assert.equal(success.view.rows[1].state, 'unknown');
+  for (const response of [
+    saved([item]), saved([push, item]), saved([item, { ...push, sha: 'b'.repeat(40) }]),
+    saved([item, { ...push, repo: 'another/repo' }]), saved([item, { ...push, patch: true }]),
+    saved([item, { ...push, state: 'failed' }]), saved([item, { ...push, state: 'success' }]),
+    saved([item, { ...push, at: { ...at, ended: 43 } }]), saved([item, push, push]),
+    { ...saved([item, push]), previousRevision: '3'.repeat(64) },
+    { status: 'saved', view: saved([item, push]).view },
+    { status: 'saved', previousRevision: before.revision, view: { revision: before.revision, rows: [item, push] } },
+    { status: 'saved', view: null }, { status: 'current', view: before }, undefined,
+  ]) assert.deepEqual(acknowledge(response), { status: 'unconfirmed', view: null });
+  assert.deepEqual(rules.acknowledge(before, 'remove', item, saved([item])), { status: 'unconfirmed', view: null });
+  assert.equal(rules.acknowledge(before, 'remove', item, saved([])).status, 'saved');
 });
