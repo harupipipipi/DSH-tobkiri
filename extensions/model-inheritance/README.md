@@ -1,6 +1,6 @@
 # /modelinherit：子Agent・Workflow・レビューのモデル継承を比べる
 
-同じモデル名でも、呼び出し方によって親の思考設定を引き継ぐ場合と、モデル既定に戻る場合があります。`/modelinherit` は 3 種類の希望と、DSH が各経路に渡せる指定を同じ画面で比較します。**試算専用です。親や子の設定を変更せず、モデル・子Agent・レビュー・Workflow を起動しません。**
+同じモデル名でも、呼び出し方によって親の思考設定を引き継ぐ場合と、未指定になる場合があります。`/modelinherit` は 3 種類の希望と、DSH が各経路に渡せる指定を同じ画面で比較します。**試算専用です。親や子の設定を変更せず、モデル・子Agent・レビュー・Workflow を起動しません。**
 
 ## 操作例
 
@@ -11,7 +11,9 @@ DSH Web 0.3.0-rc.1 のテスト用プロファイルで、このディレクト�
 3. 親が gamma に変わったら `/modelinherit show` を実行し、結果行を開きます。**呼出時に継承＝gamma、明示固定＝beta、開始時固定＝alpha** を同時に比べられます。親の変更は本人が通常のモデル選択で行うもので、試算後もその選択が維持されます。診断のための送信は不要です。
 4. `/modelinherit clear` で比較を破棄します。新しい `start` でも上書きされます。
 
-`show` は親の現在の選択と、直近の親要求のヘッダーを区別します。たとえば alpha への送信後、親を gamma に切り替えただけなら、次の選択は gamma でも最後に要求したのは alpha です。ヘッダーの思考設定がアダプターによる補完なら明記します。ID の一致は同じモデル版や実送信先、応答の証明ではありません。
+`show` の結果は表示された連番（seq）時点の試算です。たとえば alpha への要求後、親を gamma に切り替えただけなら、[次の選択](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/core/agent/src/model-selection.ts#L106-L121) は gamma でも、記録された要求ヘッダーは alpha のままです。前の結果行は自動更新されません。選択後にもう一度 `show` で確認してください。照合中に選択・連番・登録世代が変わったり、前回の比較より連番が戻ったりした場合は比較を破棄します。
+
+思考の「指定なし・既定値未確認」は、思考レベルを渡さないという意味です。[既定値がないモデルもある](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/llm/llm/src/index.ts#L914-L935)ため、補完されたとはみなしません。ヘッダーでは実際に記録された値と[補完の印](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/llm/llm/src/index.ts#L975-L982)が両方そろった場合だけ補完と表示します。印だけの場合や経路が欠けた場合はレビュー例を「根拠なし」とします。入力が一致しても、子の既定・Workflow が維持した親の思考指定・レビューのヘッダーはそれぞれ別の由来です。実際に使われたモデルや思考設定を確定したものではありません。
 
 ## 照合する規則
 
@@ -19,7 +21,7 @@ DSH Web 0.3.0-rc.1 のテスト用プロファイルで、このディレクト�
 |---|---|
 | [ローカルの子](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/subagent/subagent/src/child-agent.ts#L64-L112) | 生成時の親の次回選択を取得。親が後から変更されても、既存の子を追従させません。 |
 | [Web 標準の subagent ツール](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/subagent/tool-subagent/src/index.ts#L295-L320) | 継承では子の既定ルートが親より優先。固定・開始時固定は明示指定として [現在の許可リスト](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/subagent/tool-subagent/src/model-selection.ts#L111-L168) と照合します。設定無効時は親と同じ provider/model のみ。明示指定で思考を省くと、同じモデルでも親の思考指定を消します。 |
-| [PTC Workflow](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/workflow/workflow-ptc/src/host.ts#L214-L234) | 子ごとに親と任意の経路を渡します。任意の思考指定は渡せません。同じ経路なら親の明示した思考が残り、異なる経路なら既定になります。フェーズの説明だけでは固定されません。 |
+| [PTC Workflow](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/workflow/workflow-ptc/src/host.ts#L214-L234) | 子ごとに親と任意の経路を渡します。任意の思考指定は渡せません。同じ経路なら親の明示した思考が残り、異なる経路なら未指定になります。フェーズの説明だけでは固定されません。 |
 | [実験版 Auto review](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/experimental/auto-review/src/index.ts#L671-L698) | [対象要求のヘッダー](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/experimental/auto-review/src/index.ts#L411-L422) の経路で、思考設定は引き渡しません。試算には直近の親要求を例として使います。レビューが有効だった、実行したという意味ではありません。 |
 
 ### 対象と限界

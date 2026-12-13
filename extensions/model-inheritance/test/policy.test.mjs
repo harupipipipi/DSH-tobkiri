@@ -62,9 +62,9 @@ test('same route, explicit default: only the delegation tool clears compatible e
   run('start')
   run('fix default')
   const fixed = run('show').split('希望：明示固定')[1].split('希望：比較開始')[0]
-  assert.match(fixed, /子Agent：p \/ beta（思考：モデル既定） · 指定値と同じ/)
+  assert.match(fixed, /子Agent：p \/ beta（思考：指定なし・既定値未確認） · 指定値と同じ/)
   assert.match(fixed, /Workflow：p \/ beta（思考：high） · 希望の思考指定を再現できない/)
-  assert.match(fixed, /Auto review：p \/ alpha（思考：モデル既定） · 親の要求ヘッダーを使用/)
+  assert.match(fixed, /Auto review：p \/ alpha（思考：指定なし・既定値未確認） · 親の要求ヘッダーを使用/)
 })
 test('an adapter-materialized effort on a header is not the next selected effort', () => {
   const { state, run } = fixture()
@@ -72,10 +72,55 @@ test('an adapter-materialized effort on a header is not the next selected effort
   state.header.adapterDefaults = { reasoningEffort: true }
   run('start')
   const text = run('show')
-  assert.match(text, /現在の親：p \/ alpha（思考：モデル既定）/)
+  assert.match(text, /現在の親：p \/ alpha（思考：指定なし・既定値未確認）/)
   assert.match(text, /直近の親要求：p \/ alpha（思考：low） ※思考はアダプターが補完/)
   state.header = undefined
   assert.match(run('show'), /Auto review：根拠なし/)
+})
+test('matching route IDs do not conceal the source of a child or review choice', () => {
+  const { state, run } = fixture()
+  state.model = c
+  state.header = { config: c }
+  state.defaultRoute = c
+  assert.match(run('start'), /思考：指定なし・既定値未確認/)
+  const text = run('show')
+  const row = text.split('希望：比較開始')[0]
+  assert.match(row, /直近の親要求：q \/ alpha（思考：記録なし）/)
+  assert.match(row, /子Agent：.*指定値と同じ · 子の既定を優先/)
+  assert.match(row, /Workflow：.*指定値と同じ · 思考指定は渡さない/)
+  assert.match(row, /Auto review：.*指定値と同じ · 親の要求ヘッダーを使用/)
+  assert.doesNotMatch(text, /思考：モデル既定|アダプターが補完/)
+})
+test('a matching Workflow effort comes from the parent, not the fixed candidate', () => {
+  const { state, run, session } = fixture()
+  run('start')
+  run('fix')
+  const fixed = () => run('show').split('希望：明示固定')[1].split('希望：比較開始')[0]
+  assert.match(fixed(), /Workflow：.*思考：low.*指定値と同じ · 親の思考指定を維持/)
+  state.model = { ...a, reasoningEffort: 'high' }
+  session.seq++
+  const text = fixed()
+  assert.match(text, /子Agent：.*思考：low.*指定値と同じ/)
+  assert.match(text, /Workflow：.*思考：high.*希望の思考指定を再現できない · 親の思考指定を維持/)
+  assert.match(text, /Auto review：.*指定なし・既定値未確認.*親の要求ヘッダーを使用/)
+})
+test('an incomplete header cannot supply the review example or confirm a default', () => {
+  const { state, run } = fixture()
+  run('start')
+  for (const header of [
+    { config: { provider: 'p' } },
+    { config: c, adapterDefaults: { reasoningEffort: true } },
+    { config: a, adapterDefaults: { reasoningEffort: 'unknown' } },
+  ]) {
+    state.header = header
+    const text = run('show')
+    assert.match(text, /直近の親要求：記録不明/)
+    assert.match(text, /Auto review：根拠なし/)
+    assert.doesNotMatch(text, /アダプターが補完|Auto review：[pq] \//)
+    assert.match(text, /Workflow：p \/ alpha/)
+  }
+  state.header = { config: b }
+  assert.match(run('show'), /Auto review：p \/ beta/)
 })
 test('allowlist, default, and provider registration are sampled again without fallback', () => {
   const { state, run } = fixture()
@@ -83,7 +128,7 @@ test('allowlist, default, and provider registration are sampled again without fa
   state.model = c
   state.allowed = undefined
   state.defaultRoute = b
-  assert.match(run('show'), /子Agent：p \/ beta（思考：モデル既定） · 子の既定を優先/)
+  assert.match(run('show'), /子Agent：p \/ beta（思考：指定なし・既定値未確認） · 子の既定を優先/)
   assert.match(run('show'), /子の明示選択は許可外/)
   state.allowed = [a]
   assert.doesNotMatch(run('show'), /子の明示選択は許可外/)
@@ -112,6 +157,53 @@ test('registry generations and tool composition invalidate captured choices even
     run('start')
     assert.doesNotMatch(run('show'), /希望：明示固定/)
   }
+})
+test('a rollback after either fix or show discards the whole comparison', () => {
+  for (const command of ['fix', 'fix default', 'show']) {
+    const { state, run, session } = fixture()
+    run('start')
+    state.model = b
+    session.seq = 16
+    const result = run(command)
+    if (command === 'show') assert.match(result, /試算のみ・seq 16 時点/)
+    session.seq = 14
+    assert.match(run('show'), /^比較なし/)
+    session.seq = 17
+    assert.match(run('fix'), /^比較なし/)
+  }
+})
+test('a selection, sequence or registration change during show cannot leave a mixed report', () => {
+  for (const change of [
+    f => { f.state.model = b }, f => { f.state.model = { ...a, provider: 'q' } },
+    f => { f.state.model = { ...a, reasoningEffort: 'high' } },
+    f => { f.session.seq++ }, f => f.events['llm/adapters-updated'](), f => f.events['tools/change'](),
+  ]) {
+    const f = fixture()
+    f.run('start')
+    f.session.requestHeader = () => { change(f); return f.state.header }
+    assert.match(f.run('show'), /^照合不可/)
+    assert.match(f.run('show'), /^比較なし/)
+  }
+})
+test('a selection change during start or fix never stores the earlier selection', () => {
+  for (const command of ['start', 'fix', 'fix default']) {
+    const { state, run, ctx } = fixture()
+    run('start')
+    const list = ctx.llm.listProviders
+    ctx.llm.listProviders = () => { state.model = b; return list() }
+    assert.match(run(command), /^照合不可/)
+    assert.match(run('show'), /^比較なし/)
+  }
+})
+test('a comparison expiring during display is not returned or renewed', t => {
+  const { state, run, session } = fixture()
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  run('start')
+  now = 599_999
+  session.requestHeader = () => { now++; return state.header }
+  assert.match(run('show'), /^比較なし/)
+  assert.match(run('fix'), /^比較なし/)
 })
 test('foreign or custom presets, forks, replacement agents and active calls cannot use a snapshot', () => {
   for (const change of [
