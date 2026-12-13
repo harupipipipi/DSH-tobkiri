@@ -116,6 +116,13 @@
         '.tk-cf summary{cursor:pointer}.tk-cf label{display:block;margin-block:8px}.tk-cf input{margin-right:6px}',
       ].join('\n');
       const action = p => p.action === 'create' ? '作成' : '停止';
+      const waiting = {
+        read: '状態と結果票を確認中です。',
+        prepare: '計画の応答待ちです。',
+        confirm: '模擬操作の応答待ちです。受付・結果は未確認です。',
+        cancel: '取り消しの応答待ちです。',
+        check: '合成資源と照合中です。再実行はしません。',
+      };
       const messages = {
         none: '', cancelled: '計画を取り消しました。合成資源の変更はありません。',
         stale: '計画が古いか、対象が変更されました。状態を確認し直してください。',
@@ -128,7 +135,7 @@
       function Plan({ p }) {
         return h('div', null,
           h('strong', null, '演習 ' + p.attempt + ' · Worker の' + action(p)),
-          h('p', null, states[p.before], '（版 ', p.revision, '） → ', states[p.after], '（版 ', p.revision + 1, '）'),
+          h('p', null, '計画上の変更：', states[p.before], '（版 ', p.revision, '） → ', states[p.after], '（版 ', p.revision + 1, '）'),
           h('p', null, '対象：', p.account, ' / ', p.target),
           h('p', null, '合成資源 ID：', p.resourceId),
           h('p', null, '所有の照合：', p.workspace, ' / ', p.install),
@@ -170,7 +177,7 @@
             if (!request(input)) return;
             const epoch = ++generation.current;
             locked.current = true;
-            set({ ...view, busy: true });
+            set({ busy: true, pending: type });
             try {
               const reply = await rpc.review(input);
               if (!reply.ok || !response(reply.value) || reply.value.slot !== slot) throw Error();
@@ -197,6 +204,7 @@
               onChange: e => { select(e.target.value); set({}); accept(false); } },
               Object.entries(scenarios).map(([key, text]) => h('option', { value: key, key }, text)))),
             !p && button('状態と結果票を確認', () => ask('read')),
+            busy && h('p', { role: 'status' }, waiting[view.pending]),
             error && h('p', { role: 'alert' }, error),
             v && h(React.Fragment, null,
               h('p', { role: 'status' }, '合成状態：', states[v.state], ' ', messages[v.notice]),
