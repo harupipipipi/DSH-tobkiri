@@ -46,6 +46,7 @@ function version(s) {
   return parts.every(n => n <= 65535) && parts.some(n => n > 0)
 }
 
+const hiddenApi = '非表示の API 名（未評価）'
 const capabilities = {
   activeTab: '本人の操作で現在のタブに一時アクセス',
   tabs: 'タブの URL やタイトルなど',
@@ -162,7 +163,9 @@ function describe(m) {
   const api = key => strings(m[key]).map(v => {
     if (!own(capabilities, v)) {
       unknown.add('意味を確認できない API 名があります。')
-      return /^[a-zA-Z][a-zA-Z0-9.]{0,47}$/.test(v) ? v + '（未評価）' : '非表示の API 名（未評価）'
+      if (/^[a-zA-Z][a-zA-Z0-9.]{0,47}$/.test(v)) return v + '（未評価）'
+      unknown.add('非表示の API 名は、表示だけでは同じ指定か確認できません。')
+      return hiddenApi
     }
     return v + ' · ' + capabilities[v]
   })
@@ -176,9 +179,10 @@ function describe(m) {
     need(object(m.background) && short(m.background.service_worker))
     rows.background.push('サービスワーカーの宣言あり')
   }
-  for (const key of ['permissions', 'host_permissions']) {
-    const optional = rows['optional_' + key]
-    if (rows[key].some(v => optional.includes(v))) unknown.add('必須と任意の両方に同じ指定があります。')
+  // Compare API names before masking, while both lists are still available here.
+  if (m.permissions?.some(v => m.optional_permissions?.includes(v)) ||
+      rows.host_permissions.some(v => rows.optional_host_permissions.includes(v))) {
+    unknown.add('必須と任意の両方に同じ指定があります。')
   }
   return { rows, notes: [...notes], unknown: [...unknown] }
 }
@@ -216,8 +220,11 @@ export function compare(candidate, previous) {
     }
     const values = candidate.rows[key].map(text => {
       const index = removed.indexOf(text)
-      if (index >= 0) removed.splice(index, 1)
-      return { text, change: !previous ? 'current' : index < 0 ? 'added' : 'kept' }
+      if (index < 0) return { text, change: previous ? 'added' : 'current' }
+      removed.splice(index, 1)
+      // Matching placeholders account for counts, not the identity of the hidden names.
+      const unknown = text === hiddenApi && candidate.digest !== previous.digest
+      return { text, change: unknown ? 'unknown' : 'kept' }
     })
     diff[key] = [...values, ...removed.map(text => ({ text, change: 'removed' }))]
   }

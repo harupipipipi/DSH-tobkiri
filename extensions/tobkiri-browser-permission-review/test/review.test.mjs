@@ -89,6 +89,22 @@ test('reject other formats, unsupported host forms, malformed permission sets an
   }
 })
 
+test('matching hidden labels do not establish a shared API or a required/optional overlap', async () => {
+  const previous = await review({ version: '1.9', permissions: ['tabs', 'unreviewedFeature', '合成の候補'] })
+  const candidate = await review({ version: '1.10', permissions: ['tabs', 'unreviewedFeature', '資料ビューア'],
+    optional_permissions: ['合成の候補'] })
+  assert.equal(candidate.rows.permissions[2], '非表示の API 名（未評価）')
+  assert.equal(previous.rows.permissions[2], candidate.rows.permissions[2])
+  assert.deepEqual(compare(candidate, previous).diff.permissions.map(row => row.change), ['kept', 'kept', 'unknown'])
+  assert.equal(compare(candidate, candidate).diff.permissions[2].change, 'kept')
+  assert.equal(compare(candidate).diff.permissions[2].change, 'current')
+  assert.doesNotMatch(candidate.unknown.join(''), /必須と任意の両方に同じ指定/)
+  assert.match(candidate.unknown.join(''), /非表示の API 名/)
+  const overlap = await review({ permissions: ['資料ビューア'], optional_permissions: ['資料ビューア'] })
+  assert.match(overlap.unknown.join(''), /必須と任意の両方に同じ指定/)
+  assert.doesNotMatch(JSON.stringify([candidate, overlap]), /資料ビューア/)
+})
+
 test('conservative version bounds', async () => {
   for (const v of ['0.0.0.1', '1', '65535', '0.65535.255.0']) assert.equal((await review({ version: v })).version, v)
   for (const version of ['0', '0.0', '1.01', '1.0.', '65536', '1.2.3.4.5', '2/3', 1]) {

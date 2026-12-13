@@ -22,7 +22,7 @@ const states = {
   older: '候補の版番号が古くなっています',
   newer: '候補の版番号が新しくなっています',
 }
-const changes = { current: '宣言', added: '＋ 追加', removed: '− 削除', kept: '共通' }
+const changes = { current: '宣言', added: '＋ 追加', removed: '− 削除', kept: '共通', unknown: '照合不可' }
 
 function Icon({ size }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
