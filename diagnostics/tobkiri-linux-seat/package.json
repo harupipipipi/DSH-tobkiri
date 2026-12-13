@@ -1,0 +1,13 @@
+{
+  "name": "tobkiri-linux-seat-diagnostics",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Linux Computer Use prerequisites and a separate process-local SDL2 fixture",
+  "type": "module",
+  "engines": { "node": ">=22.19" },
+  "scripts": {
+    "test": "node --test test/report.test.mjs",
+    "test:dummy": "node --test test/dummy.test.mjs",
+    "test:official": "node --test test/official.test.mjs"
+  }
+}
