@@ -1,6 +1,7 @@
 // Public test catalog v1. Only these IDs and tag names may reach the trace.
-// The corresponding exercise instructions are in exercises.json are never imported here.
+// The corresponding exercise instructions in exercises.json are never imported here.
 // No caller supplies candidate text, policy sections or interpolation syntax.
+export const exerciseVersion = 1
 const definitions = [
   ['layout', 'grid', ['format.strict', 'format.columns'], 5],
   ['layout', 'steps', ['instruction.explicit', 'format.steps'], 5],
@@ -15,20 +16,49 @@ const slots = ['layout', 'check']
 const record = x => x !== null && typeof x === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(x))
 const invalid = () => { throw Error('Invalid trait metadata') }
 
+// Read declared public data fields only. Do not spread an adapter object,
+// invoke an accessor, or include extra configuration in comparison keys.
+export function field(object, key) {
+  const property = Object.getOwnPropertyDescriptor(object, key)
+  if (!property || !Object.hasOwn(property, 'value')) invalid()
+  return property.value
+}
+
 function weights(metadata) {
   if (!record(metadata) || Object.keys(metadata).some(k => !['prefer', 'avoid'].includes(k))) invalid()
   const weights = new Map()
   for (const [key, sign] of [['prefer', 1], ['avoid', -1]]) {
     if (!Object.hasOwn(metadata, key)) continue
-    const group = metadata[key]
-    if (!Array.isArray(group) && !record(group)) invalid()
-    const entries = Array.isArray(group) ? group.map(tag => [tag, 100]) : Object.entries(group)
+    const group = field(metadata, key)
+    let entries
+    if (Array.isArray(group)) {
+      if (group.length > vocabulary.size) invalid()
+      entries = Array.from({ length: group.length }, (_, i) => [field(group, i), 100])
+    } else {
+      if (!record(group)) invalid()
+      const keys = Object.keys(group)
+      if (keys.length > vocabulary.size || keys.some(tag => !vocabulary.has(tag))) invalid()
+      entries = keys.map(tag => [tag, field(group, tag)])
+    }
     for (const [tag, weight] of entries) {
       if (!vocabulary.has(tag) || weights.has(tag) || !Number.isInteger(weight) || weight < 1 || weight > 100) invalid()
       weights.set(tag, sign * weight)
     }
   }
   return weights
+}
+
+// Canonicalize each layer separately: a change to an overridden provider
+// weight must invalidate review even when the winning score is unchanged.
+export function publicTraits(metadata) {
+  const values = weights(metadata)
+  const prefer = {}, avoid = {}
+  for (const tag of vocabulary) {
+    const weight = values.get(tag)
+    if (weight > 0) prefer[tag] = weight
+    if (weight < 0) avoid[tag] = -weight
+  }
+  return { prefer, avoid }
 }
 
 export function pinsFor(ids) {
