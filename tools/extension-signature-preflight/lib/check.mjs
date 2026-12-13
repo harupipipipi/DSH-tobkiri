@@ -38,6 +38,14 @@ const noActivation = {
   installed: false, enabled: false, approvalGranted: false, autoUpdate: false,
 };
 
+// Report the very same instant used for the final window check. These
+// timestamps describe an interval, not the identity or freshness of a key.
+export function checkedWindow(policy, offer, checkedAt) {
+  windowCheck(policy, offer, checkedAt);
+  return { checkedAt, policyNotBefore: policy.notBefore, policyNotAfter: policy.notAfter,
+    releaseIssuedAt: offer.issuedAt, releaseExpiresAt: offer.expiresAt };
+}
+
 // A successful check describes only the inspected bytes. It is NOT an
 // install ticket. The CLI takes no clock override, tool or profile argument.
 export async function preflight(argv, signal) {
@@ -56,13 +64,15 @@ export async function preflight(argv, signal) {
     const artifact = await io.read(args.bundle, '.tgz', MAX_ARTIFACT, offer.bytes);
     await inspect(artifact, offer, signal);
     await io.statAgain();
-    windowCheck(root.policy, offer, now());
+    const timing = checkedWindow(root.policy, offer, now());
     active(signal);
     return { status: 'verified-local-only', area: offer.area, publisher: target.publisher,
       extension: target.id, from: target.from, to: offer.version, declaredDsh: offer.dsh,
-      keyId: root.keyId, policySha256: target.pin, releaseExpiresAt: offer.expiresAt,
+      keyId: root.keyId, policySha256: target.pin, ...timing,
       bytes: offer.bytes, sha256: offer.sha256, ...noActivation,
-      message: '指定したポリシーと手元の署名・内容が一致しました。公式認定・安全性・動作や導入承認を示すものではありません。' };
+      message: 'checkedAt（端末時計の UNIX 秒）時点で、指定ポリシーに対する署名と手元の圧縮物全体のサイズ・SHA-256 が一致しました。' +
+        'from は指定値です。鍵の持ち主、失効・取下げ情報の鮮度、導入状態や動作は未確認です。' +
+        '公式認定や安全性の保証ではありません。導入・有効化・承認・自動更新は行っていません。' };
   } catch (error) {
     const reason = signal?.aborted ? 'cancelled' :
       error instanceof Refusal && Object.hasOwn(descriptions, error.code) ? error.code : 'unavailable';

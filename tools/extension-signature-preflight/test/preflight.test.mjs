@@ -5,7 +5,7 @@ import { link, readFile, readdir, symlink, truncate, writeFile } from 'node:fs/p
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspect } from '../lib/archive.mjs';
-import { preflight } from '../lib/check.mjs';
+import { checkedWindow, preflight } from '../lib/check.mjs';
 import { expectation, MAX_ARTIFACT, signedRelease, trust, windowCheck } from '../lib/policy.mjs';
 import { sources } from '../lib/source.mjs';
 import { archive, bytes, digest, identity, info, inputs, runtime, sample } from './fixture.mjs';
@@ -55,9 +55,18 @@ test('fixed Ed25519 vector: policy, manifest and exact inert archive', async () 
   const artifact = Buffer.from('H4sIAAAAAAAAA+2TwU7DMAyGe+YpkM+t66Slh572FFymHbLUjECbhqRFQlXfHa0DDgOJSzWQlu/yW79l2Ur0O6Wf1YFzd1J8Cr1NVoaIqCrLRYnoXEnK6qtefCEqWSW3tPYhPzGGQfmELrLrHzKBVR1DDRunHPusVfv8ZTQ8ZFr5BlJ4ZR9Mb6EGgRIJUmB7MJYD1BM04RFqICyQMq9RwJyevAk6Zc0Dh+H+c16ksB9t0/Kx69Sgj6OY6943JuBi4FvXwjzPN3/9KtfDR+6/fcOaO37LP1Fxln9ZFncx/5dgu4thi0QikWvkHesg4JcADAAA', 'base64');
   const root = trust(policy, fixed);
   const offer = signedRelease(document, signature, root, fixed);
-  windowCheck(root.policy, offer, 2000000000);
-  assert.throws(() => windowCheck(root.policy, offer, offer.expiresAt), { code: 'release-time' });
-  assert.throws(() => windowCheck(root.policy, offer, root.policy.notAfter), { code: 'policy-time' });
+  windowCheck(root.policy, null, root.policy.notBefore);
+  windowCheck(root.policy, null, root.policy.notAfter - 1);
+  for (const checkedAt of [offer.issuedAt, 2000000000, offer.expiresAt - 1]) {
+    assert.deepEqual(checkedWindow(root.policy, offer, checkedAt), {
+      checkedAt, policyNotBefore: 1999999700, policyNotAfter: 2000086400,
+      releaseIssuedAt: 1999999940, releaseExpiresAt: 2000003600,
+    });
+  }
+  assert.throws(() => checkedWindow(root.policy, offer, offer.expiresAt), { code: 'release-time' });
+  assert.throws(() => checkedWindow(root.policy, offer, root.policy.notAfter), { code: 'policy-time' });
+  assert.equal(offer.bytes, artifact.length);
+  assert.equal(offer.sha256, digest(artifact));
   await inspect(artifact, offer);
 });
 
@@ -82,7 +91,16 @@ test('real CLI reports exact third-party facts; failed check leaves all bytes us
   rejected(run(f, f.argv({ pin: '0'.repeat(64) }), 1), 'pin');
   rejected(run(f, f.argv({ to: '1.2.1' }), 1), 'identity');
   rejected(run(f, [...f.argv(), '--activate'], 2), 'usage');
-  assert.deepEqual(run(f, f.argv(), 0), report);
+  const again = run(f, f.argv(), 0);
+  for (const r of [report, again]) {
+    assert.ok(Number.isSafeInteger(r.checkedAt));
+    assert.ok(r.policyNotBefore <= r.releaseIssuedAt && r.releaseIssuedAt <= r.checkedAt &&
+      r.checkedAt < r.releaseExpiresAt && r.releaseExpiresAt <= r.policyNotAfter);
+    assert.match(r.message, /圧縮物全体/);
+    assert.match(r.message, /from は指定値/);
+    assert.match(r.message, /鍵の持ち主.*鮮度.*導入状態.*未確認/);
+  }
+  assert.deepEqual(again, { ...report, checkedAt: again.checkedAt });
   assert.deepEqual(await snapshot(), before);
 });
 
