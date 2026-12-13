@@ -18,6 +18,7 @@
 .tsh-panel .tsh-line div { margin-right: auto }
 .tsh-panel [data-state] { color: var(--muted); font-weight: 550 }
 .tsh-panel [data-state=completed] { color: light-dark(#176448,#85dcbd) }
+.tsh-panel [data-state=waiting] { color: light-dark(#845600,#ffce83) }
 .tsh-panel [data-state=error], .tsh-panel [role=alert] { color: light-dark(#ac3636,#ffacac) }
 .tsh-panel button {
   border: 1px solid var(--line); border-radius: 9px; background: transparent;

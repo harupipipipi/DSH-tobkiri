@@ -55,14 +55,37 @@ test('drop task instructions, receipt prompts and execution flags; reject a mism
   assert.throws(() => list([receipt], { nextBefore: 'another-id' }))
 })
 
-test('same task delivery ID coalesces; distinct IDs at the same time are not guessed equal', () => {
+test('a repeated same-task message is never attributable, even when the projected fields agree', () => {
   const other = { ...receipt, messageId: 'message-2' }
-  assert.deepEqual(list([receipt, receipt, other]).rows, [receipt, other])
-  assert.deepEqual(list([receipt, { ...receipt, targetSessionId: 'B' }]).rows, [null])
-  assert.deepEqual(list([receipt, { ...receipt, deliveredAt: receipt.scheduledAt }]).rows, [null])
+  assert.deepEqual(list([receipt, other]).rows, [receipt, other])
+  for (const fields of [{}, { prompt: 'private' }, { targetSessionId: 'B' },
+    { deliveredAt: receipt.scheduledAt }, { deliveredAt: '' }, { id: 'wrong' }]) {
+    const second = { ...receipt, ...fields }
+    assert.deepEqual(list([receipt, second, other]).rows, [null, null, other])
+    assert.deepEqual(list([second, receipt]).rows, [null, null])
+  }
+  for (const fields of [{ id: 'wrong' }, { deliveryId: 'unknown' }, { deadline: 1 }, { owner: 'other' }]) {
+    assert.deepEqual(list([{ ...receipt, ...fields }]).rows, [null])
+  }
   for (const field of Object.keys(receipt).filter(key => key !== 'id')) {
     assert.deepEqual(list([{ ...receipt, [field]: '' }]).rows, [null])
   }
+})
+
+test('cross-page duplicates stay ambiguous on navigation back; a normal page revisit is safe', () => {
+  const older = { ...receipt, messageId: 'older' }
+  const edge = { ...receipt, messageId: 'edge' }
+  const page = (records, cursor, previous, id = receipt.id) => history(ok({
+    id, records, earlierRecordsPruned: false, earlierRecordsUnavailable: false,
+  }), id, cursor, previous)
+  const first = page([receipt, edge])
+  const normal = page([older], 'edge', first)
+  assert.deepEqual(page([receipt, edge], undefined, normal).rows, [receipt, edge])
+  const collision = page([receipt, edge, older], 'edge', first)
+  assert.deepEqual(collision.rows, [null, null, older])
+  assert.deepEqual(page([receipt, edge], undefined, collision).rows, [null, null])
+  const unrelated = { ...receipt, id: 'other' }
+  assert.deepEqual(page([unrelated], undefined, collision, unrelated.id).rows, [unrelated])
 })
 
 test('same shared delivery remains a separate receipt for each scheduled task', async () => {
@@ -98,13 +121,41 @@ test('pin the matching step/turn, not a later successful one; return only safe e
 
 test('accepted versus running requires a live, running Agent at the exact open cut', async () => {
   const open = turn(1, null)
-  const active = { cursor: 2, active: true, running: true, queue: ['private'] }
+  const active = { cursor: 2, active: true, running: true, queue: ['private'], pendingInput: [] }
   for (const state of [undefined, { ...active, active: false }, { ...active, running: false }, { ...active, cursor: 3 }]) {
     assert.equal((await read(open, state)).status, 'accepted')
   }
   const result = await read(open, active)
   assert.equal(result.status, 'running')
   assert.doesNotMatch(JSON.stringify(result), /private/)
+})
+
+test('pending approval or question takes precedence over running at the exact open cursor only', async () => {
+  const open = turn(1, null)
+  const sample = { cursor: 2, active: true, running: true, pendingInput: ['approval'] }
+  for (const pendingInput of [['approval'], ['question'], ['other'], ['approval', 'other']]) {
+    for (const running of [false, true]) {
+      const hit = await read(open, { ...sample, pendingInput, running })
+      assert.equal(hit.status, 'waiting')
+      assert.doesNotMatch(JSON.stringify(hit), /approval|question|other|pendingInput/)
+    }
+  }
+  for (const patch of [{ cursor: 3 }, { active: false }, { pendingInput: undefined },
+    { pendingInput: 'approval' }, { pendingInput: ['unsupported'] }]) {
+    assert.equal((await read(open, { ...sample, ...patch })).status, 'accepted')
+  }
+  const later = [...turn(1, 'error'), ...turn(2, null, [input('later')])]
+  assert.equal((await read(later, { ...sample, cursor: later.length - 1 })).status, 'error')
+})
+
+test('matching second step must follow the first without repeating or skipping a step', async () => {
+  const twoSteps = n => [
+    ...turn(1, 'completed', [input('other')]).slice(0, -1),
+    event('step/start', { turn: 1, step: n }), input(), event('step/end', { turn: 1, step: n }),
+    event('turn/end', { turn: 1, reason: { kind: 'completed' } }),
+  ]
+  assert.equal((await read(twoSteps(2))).step, 2)
+  for (const n of [1, 3]) await assert.rejects(read(twoSteps(n)))
 })
 
 test('refuse ambiguous origin, duplicate IDs, steps, turns and replacement messages', async () => {
@@ -142,37 +193,66 @@ test('backward paging uses an immutable cursor and checks the whole chain', asyn
   })).status, 'partial')
 })
 
+test('67 later successes across a page boundary do not replace the first failed turn', async () => {
+  const events = turn(1, 'error')
+  for (let i = 2; i <= 68; i++) events.push(...turn(i, 'completed', [input('other-' + i)]))
+  const requests = []
+  const result = await readTurn({
+    events(spec) {
+      requests.push(spec)
+      return spec.beforeSeq ? wire(events, 0, 20) : wire(events, 20)
+    },
+  }, receipt, new AbortController().signal)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].beforeSeq, 20)
+  assert.equal(requests[1].throughSeq, 339)
+  assert.deepEqual(result, { status: 'error', turn: 1, step: 1, start: 0, input: 2, end: 4, cursor: 339 })
+})
+
 function fixture(denied) {
   let readCount = 0, finish, active
   const revoke = new Map()
-  const session = { phase: 'ready', ids: ['A'] }
-  const workspace = { phase: 'ready', state: 'idle', archivedSessionIds: [] }
-  const updates = new Set()
-  const store = value => ({ getSnapshot: () => value, subscribe(fn) { updates.add(fn); return () => updates.delete(fn) } })
+  const session = { phase: 'ready', ids: ['A'], byId: { A: { id: 'A', cwd: '/a' } } }
+  const owner = { workspaceId: 'W', path: '/a', sessionIds: ['A'] }
+  const workspace = { phase: 'ready', state: 'idle', archivedSessionIds: [], items: [owner] }
+  let generation = { id: 1 }
+  function store(getSnapshot) {
+    const updates = new Set()
+    return { getSnapshot, updates, notify() { for (const fn of updates) fn() },
+      subscribe(fn) { updates.add(fn); return () => updates.delete(fn) } }
+  }
   const api = {
     when(id, action, mount) {
       assert.equal(id, 'A')
       if (action !== denied) revoke.set(action, mount())
       return () => revoke.get(action)?.()
     },
-    sessions: store(session), workspaces: store(workspace),
+    generation: store(() => generation), sessions: store(() => session), workspaces: store(() => workspace),
     session: { events(request, signal) {
       readCount++
       active = signal
-      return new Promise(resolve => { finish = () => resolve(wire(turn())) })
+      return new Promise(resolve => { finish = (page = wire(turn())) => resolve(page) })
     } },
   }
   const published = []
   return {
-    begin: () => observe(api, receipt, value => published.push(value)), published, revoke,
-    finish: () => finish(), readCount: () => readCount, aborted: () => active.aborted,
-    archive() { workspace.archivedSessionIds.push('A'); for (const f of updates) f() },
-    drop() { session.ids = []; for (const f of updates) f() },
+    begin: expected => observe(api, receipt, value => published.push(value), expected), published, revoke,
+    finish: page => finish(page), readCount: () => readCount, aborted: () => active.aborted,
+    watchers: () => api.generation.updates.size + api.sessions.updates.size + api.workspaces.updates.size,
+    archive() { workspace.archivedSessionIds.push('A'); api.workspaces.notify() },
+    drop() { session.ids = []; api.sessions.notify() },
+    move(notify = true) { workspace.items = [{ ...owner, workspaceId: 'W2' }]; if (notify) api.workspaces.notify() },
+    orphan() { workspace.items = []; api.workspaces.notify() },
+    conflict() { workspace.items.push({ ...owner, workspaceId: 'W2' }); api.workspaces.notify() },
+    rename() { owner.title = 'renamed'; api.workspaces.notify() },
+    cwd() { session.byId.A.cwd = '/b'; api.sessions.notify() },
+    offline() { generation = undefined; api.generation.notify() },
+    reconnect() { generation = { id: 2 }; api.generation.notify() },
   }
 }
 
 test('closed/archived sessions, grants missing, local fallback only: no request', () => {
-  for (const kind of ['session/events', 'session/state', 'archive', 'drop']) {
+  for (const kind of ['session/events', 'session/state', 'archive', 'drop', 'offline', 'conflict']) {
     const f = fixture(kind)
     f[kind]?.()
     f.begin()
@@ -182,13 +262,15 @@ test('closed/archived sessions, grants missing, local fallback only: no request'
 })
 
 test('withdrawal or unmount discards in-flight answers and clears old evidence', async () => {
-  for (const kind of ['session/events', 'session/state', 'archive', 'drop', 'unmount']) {
+  for (const kind of ['session/events', 'session/state', 'archive', 'drop', 'unmount',
+    'offline', 'reconnect', 'move', 'orphan', 'conflict', 'cwd']) {
     const f = fixture()
     const stop = f.begin()
     if (kind === 'unmount') stop()
     else if (kind.startsWith('session/')) f.revoke.get(kind)()
     else f[kind]()
     assert(f.aborted())
+    assert.equal(f.watchers(), 0)
     f.finish()
     await tick()
     assert.deepEqual(f.published, kind === 'unmount' ? [] : [{ status: 'unavailable' }])
@@ -200,4 +282,52 @@ test('withdrawal or unmount discards in-flight answers and clears old evidence',
   assert.equal(f.published[0].status, 'completed')
   f.archive()
   assert.equal(f.published.at(-1).status, 'unavailable')
+})
+
+test('disconnect and workspace movement withdraw displayed evidence and never auto-read on recovery', async () => {
+  for (const kind of ['offline', 'reconnect', 'move', 'orphan', 'conflict', 'cwd']) {
+    const f = fixture()
+    f.begin()
+    f.finish()
+    await tick()
+    f.rename()
+    assert.equal(f.published.at(-1).status, 'completed')
+    f[kind]()
+    f.reconnect()
+    await tick()
+    assert.deepEqual(f.published.map(x => x.status), ['completed', 'unavailable'])
+    assert.equal(f.watchers(), 0)
+    assert.equal(f.readCount(), 1)
+  }
+})
+
+test('a row rendered in an old generation cannot inspect the new Host; directory-only sessions remain valid', async () => {
+  const old = fixture()
+  old.reconnect()
+  old.begin(1)
+  assert.equal(old.readCount(), 0)
+  assert.deepEqual(old.published, [{ status: 'unavailable' }])
+  const f = fixture()
+  f.orphan()
+  const stop = f.begin()
+  f.finish()
+  await tick()
+  assert.equal(f.published[0].status, 'completed')
+  f.move()
+  assert.deepEqual(f.published.at(-1), { status: 'unavailable' })
+  stop()
+})
+
+test('a membership change before a delayed subscription blocks the next page and late results', async () => {
+  for (const page of [wire(turn(), 2), wire(turn(1, 'error'))]) {
+    const f = fixture()
+    const stop = f.begin()
+    f.move(false)
+    f.finish(page)
+    await tick()
+    assert.equal(f.readCount(), 1)
+    assert.deepEqual(f.published, [{ status: 'unavailable' }])
+    assert.equal(f.watchers(), 0)
+    stop()
+  }
 })

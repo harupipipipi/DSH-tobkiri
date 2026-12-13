@@ -6,6 +6,7 @@ const ID = 'tobkiri-schedule-history'
 const names = {
   completed: 'ターン正常終了', aborted: 'ターン中止', error: 'ターン失敗',
   accepted: '受理済み・終了未確認', running: '照合時に実行中',
+  waiting: '照合時に会話が入力待ち',
   interrupted: '中断後の復旧・結果未確認', forked: '分岐時の記録・結果未確認',
   blocked: '進行をブロック', 'max-tokens': '出力上限に到達',
   unknown: '終了理由未確認', unconfirmed: '受理を確認できません',
@@ -31,6 +32,7 @@ export function apply(ctx) {
         const api = {
           list: offset => scope.remote.schedule.list({ limit: PAGE, offset }),
           history: (id, before) => scope.remote.schedule.history({ id, limit: PAGE, ...(before ? { before } : {}) }),
+          generation: scope.connection.generation,
           sessions: scope.sessions.list, workspaces: scope.workspaces.list,
           when: (...args) => scope.uiSession.whenAccess(...args),
           session: {
@@ -40,7 +42,8 @@ export function apply(ctx) {
           invalidate(fn) {
             const changed = scope.remote.$on('schedule/changed', fn)
             const reset = scope.on('connection/reset', fn)
-            return () => { changed(); reset() }
+            const generation = scope.connection.generation.subscribe(fn)
+            return () => { changed(); reset(); generation() }
           },
         }
         yield scope.slots.inject('main', () => scope.slots.register({
@@ -53,14 +56,14 @@ export function apply(ctx) {
   })
 }
 
-function Delivery({ api, row }) {
+function Delivery({ api, row, generation }) {
   const [outcome, update] = useState({ status: 'ready' })
   const stop = useRef(null)
   useEffect(() => () => stop.current?.(), [])
   function inspect() {
     stop.current?.()
     update({ status: 'reading' })
-    stop.current = observe(api, row, result => update({ ...result, checked: Date.now() }))
+    stop.current = observe(api, row, result => update({ ...result, checked: Date.now() }), generation)
   }
   return <li>
     <div className="tsh-line">
@@ -97,10 +100,18 @@ function Panel({ api }) {
   }, [api])
   async function read(query) {
     const revision = ++serial.current
+    const generation = api.generation.getSnapshot()?.id
+    if (!generation || (view.generation !== undefined && generation !== view.generation)) {
+      show({ note: '接続を確認して、予定を選び直してください。' })
+      return
+    }
     show({ busy: true })
     try {
       const data = await query()
-      if (revision === serial.current) show(data)
+      if (revision === serial.current) {
+        show(generation === api.generation.getSnapshot()?.id
+          ? { ...data, generation } : { note: '接続が変わりました。もう一度選んでください。' })
+      }
     } catch {
       if (revision === serial.current) show({ note: '記録を取得できません。接続や予定の保存状況を確認してください。' })
     }
@@ -108,7 +119,7 @@ function Panel({ api }) {
   const list = (offset = 0) => read(async () => ({ catalog: tasks(await api.list(offset), offset) }))
   const select = (task, cursors = []) => read(async () => ({
     catalog: view.catalog, task, cursors,
-    page: history(await api.history(task.id, cursors.at(-1)), task.id),
+    page: history(await api.history(task.id, cursors.at(-1)), task.id, cursors.at(-1), view.page),
   }))
   const { catalog, task, page, cursors } = view
   return <section className="tsh-panel" aria-label="予定の配信履歴">
@@ -144,7 +155,8 @@ function Panel({ api }) {
         {page.pruned && <p>保存上限により一部の記録が削除されています。</p>}
         {!page.rows.length && <p>保存された配信記録はありません。</p>}
         <ul>{page.rows.map((row, i) => row
-          ? <Delivery key={JSON.stringify([row.id, row.messageId, row.targetSessionId])} api={api} row={row} />
+          ? <Delivery key={JSON.stringify([row.id, row.messageId, row.targetSessionId])}
+              api={api} row={row} generation={view.generation} />
           : <li key={i}>識別できない配信記録・結果未確認</li>)}</ul>
         <nav>
           {cursors.length > 0 && <button onClick={() => select(task, cursors.slice(0, -1))}>新しい記録</button>}

@@ -25,32 +25,35 @@ export function tasks(result, offset) {
   return { items, offset, more: value.total > offset + items.length && items.length > 0 }
 }
 
-export function history(result, id) {
+const receiptFields = new Set(['id', 'messageId', 'targetSessionId', 'scheduledAt', 'deliveredAt', 'prompt'])
+
+// A task may share a message with other tasks, but not with a second receipt
+// of its own. Remember only identities/cursors while navigating this task.
+export function history(result, id, cursor, previous) {
   const value = result?.value
   check(result?.ok && idOK(id) && value?.id === id && !value.code && Array.isArray(value.records) &&
     value.records.length <= PAGE && typeof value.earlierRecordsUnavailable === 'boolean' &&
     typeof value.earlierRecordsPruned === 'boolean')
-  const seen = new Map()
-  const rows = []
-  for (const record of value.records) {
+  const seen = new Map(previous?.id === id ? previous.seen : undefined)
+  const onPage = new Set()
+  const rows = value.records.map(record => {
     const { messageId, targetSessionId, scheduledAt, deliveredAt } = record ?? {}
-    if (!idOK(messageId) || !idOK(targetSessionId) || !instant(scheduledAt) || !instant(deliveredAt)) {
-      rows.push(null)
-      if (idOK(messageId)) seen.set(messageId, null)
-      continue
+    if (!idOK(messageId)) return null
+    if (onPage.has(messageId) || messageId === cursor ||
+        (seen.has(messageId) && seen.get(messageId) !== cursor) ||
+        !idOK(targetSessionId) || !instant(scheduledAt) || !instant(deliveredAt) ||
+        (record.id !== undefined && record.id !== id) ||
+        !Object.keys(record).every(key => receiptFields.has(key))) {
+      seen.set(messageId, false)
+      return null
     }
-    const row = { id, messageId, targetSessionId, scheduledAt, deliveredAt }
-    // Storage makes messageId unique WITHIN a task. Diverging destinations/times are ambiguous.
-    if (!seen.has(messageId)) rows.push(row)
-    else if (JSON.stringify(seen.get(messageId)) !== JSON.stringify(row)) {
-      seen.set(messageId, null)
-      continue
-    }
-    seen.set(messageId, row)
-  }
+    onPage.add(messageId)
+    seen.set(messageId, cursor)
+    return { id, messageId, targetSessionId, scheduledAt, deliveredAt }
+  })
   const before = value.nextBefore
   check(before === undefined || (idOK(before) && before === value.records.at(-1)?.messageId))
-  return { rows: rows.map(r => r && seen.get(r.messageId)), before,
+  return { id, seen, rows: rows.map(r => r && seen.get(r.messageId) !== false ? r : null), before,
     pruned: value.earlierRecordsPruned, missing: value.earlierRecordsUnavailable }
 }
 
@@ -75,11 +78,12 @@ function facts(entry, seq, messageId) {
 }
 
 function match(events) {
-  let open, step, hit, lastTurn = 0
+  let open, step, hit, lastTurn = 0, lastStep
   for (const e of events) {
     if (e.type === 'turn/start') {
       check(!open && positive(e.turn) && e.turn > lastTurn)
       lastTurn = e.turn
+      lastStep = 0
       open = { turn: e.turn, start: e.seq, status: 'accepted' }
     } else if (e.type === 'user/message') {
       check(!hit && open && step)
@@ -89,8 +93,8 @@ function match(events) {
     } else {
       check(open && e.turn === open.turn)
       if (e.type === 'step/start') {
-        check(!step && positive(e.step))
-        step = e.step
+        check(!step && positive(e.step) && e.step === lastStep + 1)
+        step = lastStep = e.step
       } else if (e.type === 'step/end') {
         check(step && e.step === step)
         step = undefined
@@ -107,17 +111,21 @@ function match(events) {
 
 // Only after the user selects one receipt. Pin backward pages to the first inclusive cursor.
 // If the complete history won't fit we cannot rule out another use of the message id.
-export async function readTurn(remote, receipt, signal) {
+export async function readTurn(remote, receipt, signal, current = () => true) {
+  function validate() {
+    signal.throwIfAborted()
+    check(current())
+  }
   const { targetSessionId: sessionId, messageId, id } = receipt
   check(idOK(sessionId) && idOK(messageId) && idOK(id))
   const address = { kind: 'session', sessionId }
   let cursor, beforeSeq
   const parts = []
   for (let i = 0; i < pages; i++) {
-    signal.throwIfAborted()
+    validate()
     const cut = i === 0 ? {} : { throughSeq: cursor, beforeSeq }
     const result = await remote.events({ address, maxMessages: perRead, ...cut }, signal)
-    signal.throwIfAborted()
+    validate()
     const page = result?.value
     check(result?.ok && Number.isSafeInteger(page?.cursor) && page.cursor >= -1 &&
       Array.isArray(page.records) && typeof page.hasMore === 'boolean')
@@ -136,18 +144,47 @@ export async function readTurn(remote, receipt, signal) {
     // The only open Turn at this exact cut, not an unrelated running Agent sampled later.
     try {
       const state = await remote.state({ sessionId }, signal)
-      if (state?.ok && state.value?.active === true && state.value.running === true &&
-          state.value.cursor === cursor) hit.status = 'running'
+      const sample = state?.value
+      const pending = sample?.pendingInput
+      if (state?.ok && sample?.active === true && sample.cursor === cursor &&
+          Array.isArray(pending) && pending.every(kind => ['approval', 'question', 'other'].includes(kind))) {
+        // The Host checks pending input before 'running'. It is session-level
+        // evidence, not a claim that this particular task needs approval.
+        if (pending.length) hit.status = 'waiting'
+        else if (sample.running === true) hit.status = 'running'
+      }
     } catch { /* Accepted; no live confirmation. */ }
-    signal.throwIfAborted()
+    validate()
   }
   return { ...hit, cursor }
 }
 
+// No Workspace is valid for a directory-only Session. Moving to/from one,
+// finding two owners or losing the Host row invalidates the evidence.
+function membership(api, id) {
+  const sessions = api.sessions.getSnapshot(), spaces = api.workspaces.getSnapshot()
+  const row = sessions?.byId?.[id]
+  if (sessions?.phase !== 'ready' || !Array.isArray(sessions.ids) ||
+      !sessions.ids.includes(id) || row?.id !== id || spaces?.phase !== 'ready' ||
+      spaces.state !== 'idle' || !Array.isArray(spaces.items) ||
+      !Array.isArray(spaces.archivedSessionIds) || spaces.archivedSessionIds.includes(id)) return
+  let owner = null
+  for (const space of spaces.items) {
+    if (!Array.isArray(space?.sessionIds)) return
+    for (const member of space.sessionIds) {
+      if (member !== id) continue
+      if (owner || !idOK(space.workspaceId) || typeof space.path !== 'string') return
+      owner = [space.workspaceId, space.path]
+    }
+  }
+  return JSON.stringify([owner, row.cwd])
+}
+
 // Compare only while grants AND Host-list membership still hold. Dropping access aborts
 // even an in-flight paged read. Restoring access never repeats the user's request.
-export function observe(api, receipt, publish) {
+export function observe(api, receipt, publish, generation = api.generation.getSnapshot()?.id) {
   const id = receipt.targetSessionId
+  const original = membership(api, id)
   const ctrl = new AbortController()
   const { signal } = ctrl
   const stops = []
@@ -164,9 +201,8 @@ export function observe(api, receipt, publish) {
     publish({ status: 'unavailable' })
   }
   function allowed() {
-    const sessions = api.sessions.getSnapshot(), spaces = api.workspaces.getSnapshot()
-    return sessions.phase === 'ready' && sessions.ids.includes(id) && spaces.phase === 'ready' &&
-      spaces.state === 'idle' && !spaces.archivedSessionIds.includes(id)
+    return positive(generation) && api.generation.getSnapshot()?.id === generation &&
+      original !== undefined && membership(api, id) === original
   }
   function update() {
     if (!allowed()) revoke()
@@ -175,7 +211,7 @@ export function observe(api, receipt, publish) {
     revoke()
     return stop
   }
-  stops.push(api.sessions.subscribe(update), api.workspaces.subscribe(update))
+  stops.push(api.generation.subscribe(update), api.sessions.subscribe(update), api.workspaces.subscribe(update))
   for (const action of ['session/events', 'session/state']) {
     let granted = false
     stops.push(api.when(id, action, () => { granted = true; return revoke }))
@@ -184,7 +220,7 @@ export function observe(api, receipt, publish) {
       return stop
     }
   }
-  readTurn(api.session, receipt, signal).then(value => {
+  readTurn(api.session, receipt, signal, allowed).then(value => {
     if (!stopped && allowed()) publish(value)
     else revoke()
   }).catch(revoke)
