@@ -67,6 +67,7 @@ export async function registerPredictionReceipts(ctx, config, { authorize, excha
   const staging = new Map()
   const lifetime = new AbortController()
   let busy
+  let audience
 
   function discard(id) {
     clearTimeout(staging.get(id)?.timer)
@@ -74,6 +75,9 @@ export async function registerPredictionReceipts(ctx, config, { authorize, excha
   }
 
   ctx.on('session/disposed', session => {
+    // The same Session object can be re-entered. Object equality alone cannot
+    // make a late result belong to that later attachment.
+    if (audience === session) audience = undefined
     if (staging.get(session.id)?.agent.session === session) discard(session.id)
   })
   ctx.effect(() => async () => {
@@ -112,7 +116,10 @@ export async function registerPredictionReceipts(ctx, config, { authorize, excha
       const records = here.filter(r => r.account === account && allowed(r.route, 'show') &&
         (input === 'show' || input === 'show ' + r.call))
       if (!records.length) return error('表示できる受付はありません。')
-      const ordered = records.sort((a, b) => Number(terminal(a)) - Number(terminal(b)) || b.requested - a.requested)
+      // Stable sort: break equal timestamps by the reverse table order, not
+      // by the random receipt number or the oldest inserted entry first.
+      const ordered = records.reverse().sort((a, b) =>
+        Number(terminal(a)) - Number(terminal(b)) || b.requested - a.requested)
       return ok('保存した受付（通信なし・直近3件まで）\n' + ordered.slice(0, 3).map(display).join('\n\n'))
     }
     if (input === 'plan' || input.startsWith('plan ')) {
@@ -193,9 +200,12 @@ export async function registerPredictionReceipts(ctx, config, { authorize, excha
     input: { hint: 'plan / submit / show / refresh / cancel / discard' },
     handler(invocation) {
       if (busy || lifetime.signal.aborted) return error('操作中または停止中です。')
+      audience = invocation.agent.session
       busy = Promise.resolve().then(() => handle(invocation))
         .catch(() => error('受付を確認できません。再送せず /rpred show で確認してください。'))
-        .finally(() => { busy = undefined })
+        .then(result => audience === invocation.agent.session ? result :
+          error('操作元の会話が閉じたため結果は非表示です。再送せず /rpred show で確認してください。'))
+        .finally(() => { audience = undefined; busy = undefined })
       return busy
     },
   })

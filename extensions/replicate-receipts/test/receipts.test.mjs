@@ -407,3 +407,57 @@ test('stale confirmation cannot consume a replacement plan or send stale text', 
   assert.match((await f.run('submit ' + second)).text, /受付済み/)
   assert.deepEqual(f.wires.map(w => w.body.input), [{ text: 'replacement' }])
 })
+
+test('detaching and re-entering the same Session invalidates an in-flight result, not the receipt', async t => {
+  const f = await setup(t)
+  const { call } = await f.submit()
+  const gate = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  f.control.response = () => { started.resolve(); return gate.promise }
+  const pending = f.run('refresh ' + call)
+  await Promise.race([started.promise, pending.then(() => assert.fail('expected a refresh'))])
+  f.a.detach()
+  f.a.detach = f.ctx.sessions.enter(f.a.session)
+  f.ctx.sessions.announce(f.a.session)
+  gate.resolve(reply('succeeded', { output: 0.86 }))
+  const stale = await pending
+  assert.equal(stale.kind, 'error')
+  assert.match(stale.text, /非表示.*再送せず.*show/)
+  assert.doesNotMatch(stale.text, /完了|成果物|0\.86/)
+  assert.match((await f.run('show ' + call)).text, /成果物（application\/json）：0\.86/)
+  assert.deepEqual(f.wires.map(w => w.method), ['POST', 'GET'])
+})
+
+test('an unrelated detach does not hide an unconfirmed cancellation with the wrong version', async t => {
+  const f = await setup(t)
+  const { call } = await f.submit()
+  f.control.response = () => {
+    f.b.detach()
+    return reply('canceled', { version: alternate.version, output: 0.51 })
+  }
+  const result = await f.run('cancel ' + call)
+  assert.equal(result.kind, 'error')
+  assert.match(result.text, /状態不明.*不一致/)
+  assert.match(result.text, /取消は未確認/)
+  assert.doesNotMatch(result.text, /非表示|取消確認済み|成果物|0\.51/)
+  f.control.response = () => reply('canceled')
+  assert.match((await f.run('refresh ' + call)).text, /取消確認済み/)
+  assert.deepEqual(f.wires.map(w => w.method), ['POST', 'POST', 'GET'])
+})
+
+test('show retains the latest terminal receipt when four requests share one millisecond', async t => {
+  const f = await setup(t)
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const calls = []
+  for (const [key, status] of [['s', 'succeeded'], ['t', 'failed'], ['u', 'aborted'], ['v', 'canceled']]) {
+    f.control.response = () => reply(status, { id: key.repeat(26), output: 0.72 })
+    calls.push((await f.submit()).call)
+  }
+  const summary = (await f.run('show')).text
+  assert.match(summary, /取消確認済み/)
+  assert.doesNotMatch(summary, /成果物|0\.72/)
+  assert.deepEqual([...summary.matchAll(/受付 ([a-f0-9]{24})/g)].map(m => m[1]), calls.slice(1).reverse())
+  assert.match((await f.run('show ' + calls[0])).text, /成果物（application\/json）：0\.72/)
+  assert.equal(f.wires.length, 4)
+})
