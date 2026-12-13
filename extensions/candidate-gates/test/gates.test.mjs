@@ -111,6 +111,38 @@ test('changed answer invalidates even a full pass, reverting text cannot revive 
   assert.equal(f.writes, 6);
 });
 
+test('receipts prove the original plan, body, ordered action and reason, not just membership in history', async () => {
+  const { receiptVersion } = contract;
+  const f = fixture(), first = await f.create();
+  const one = vote(), second = vote('例'), edit = change('改訂案');
+  const partial = await f.step(first, one);
+  const passed = await f.step(partial, second);
+  const revised = await f.step(passed, edit);
+  const reverted = await f.step(revised, change('第一案'));
+  const create = { receipt: f.plan.id, plan: f.plan, body: answer() };
+  const check = (before, { receipt, ...action }) => receiptVersion(reverted, { before, action, receipt });
+  assert.equal(receiptVersion(reverted, create), 1);
+  assert.equal(receiptVersion(reverted, { ...create, body: answer('改訂案') }), null);
+  assert.equal(receiptVersion(reverted, { ...create, plan: { ...f.plan, names: ['例', '文体'] } }), null);
+  assert.equal(check(first, one), 1);
+  assert.equal(check(partial, second), 1);
+  assert.equal(check(passed, edit), 2);
+  assert.equal(check(first, { ...one, reason: '異なる記録' }), null);
+  assert.equal(check(first, { ...one, result: 'unknown' }), null);
+  assert.equal(check(first, { ...one, gate: '例' }), null);
+  assert.equal(check(partial, one), null);
+  assert.equal(check(reverted, one), null, 'A → B → A does not reconfirm the original receipt at v3');
+  assert.equal(check({ ...first, workspaceId: 'other' }, one), null);
+  assert.equal(check({ ...first, sessionId: 'other' }, one), null);
+  assert.equal(check(passed, { ...edit, body: answer('異なる改訂案') }), null);
+  assert.equal(check(partial, edit), null, 'a later intervening log entry cannot be skipped');
+  const changed = structuredClone(partial);
+  changed.versions[0].log[0].reason = '異なる先行記録';
+  assert.equal(check(changed, second), null);
+  assert.equal(active(reverted).state, 'pending');
+  assert.equal(f.writes, 5);
+});
+
 test('exact candidate/version suffix required; absent, interior, stale, ambiguous or trailing marker cannot pass', async () => {
   const id = randomUUID();
   const right = stamp(id, 1);

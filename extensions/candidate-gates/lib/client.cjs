@@ -91,6 +91,28 @@
     return { gates, history, current: history.at(-1), seen };
   }
 
+  // Compare validated JSON by value, independent of object key order. A
+  // receipt elsewhere in the history cannot confirm a different operation.
+  const same = (a, b) => a === b || !!(a && b && typeof a === 'object' && typeof b === 'object'
+    && Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length
+    && Object.keys(a).every(k => Object.hasOwn(b, k) && same(a[k], b[k])));
+  function receiptVersion(saved, intent) {
+    const { before, action, receipt } = intent;
+    if (!before) return saved.versions[0].receipt === receipt && same(saved.plan, intent.plan)
+      && same(saved.versions[0].body, intent.body) ? 1 : null;
+    const n = before.versions.length, count = before.versions[n - 1].log.length;
+    const current = saved.versions[n - 1];
+    if (!current) return null;
+    // A later read may include subsequent writes. Require the entire prior
+    // snapshot, then the exact new entry at the agreed slot, not the tail.
+    const versions = saved.versions.slice(0, n);
+    versions[n - 1] = { ...current, log: current.log.slice(0, count) };
+    if (!same(before, { ...saved, versions })) return null;
+    if (action.result !== 'change') return same(current.log[count], { ...action, receipt }) ? n : null;
+    const next = saved.versions[n];
+    return current.log.length === count && next?.receipt === receipt && same(next.body, action.body) ? n + 1 : null;
+  }
+
   const validators = { sessionId: identity, id: uuid, plan, body, action, cursor, expires: Number.isSafeInteger };
   function codec(name, test) {
     return { mode: 'strict', typeSymbol: pkg + '#' + name, create: () => ({ parse(value) {
@@ -111,7 +133,7 @@
     endpoint('create', ['sessionId', 'plan', 'body', 'expires']),
     endpoint('record', ['sessionId', 'cursor', 'action', 'expires']),
   ] };
-  if (typeof window === 'undefined') { module.exports = { wire, validators, replay, inspect, stamp }; return; }
+  if (typeof window === 'undefined') { module.exports = { wire, validators, replay, inspect, stamp, receiptVersion }; return; }
 
   window.__ModuleLoader__.load({
     id: pkg,
@@ -228,8 +250,12 @@
             return () => { resets.delete(clear); reset(); };
           }, []);
 
-          async function request(method, args, id, receipt) {
+          async function request(method, args, id, intent) {
             if (locked.current || signal.aborted) return;
+            if (method === 'record' && data.seen.has(intent.receipt)) {
+              show({ error: '使用済みの受付番号です。送信していません。一覧から読み直してください。' });
+              return;
+            }
             const epoch = ++generation.current;
             locked.current = true;
             show({ ...view, busy: true, error: false });
@@ -241,27 +267,32 @@
               if (method === 'list') { show({ rows: value }); return; }
               const state = replay(value);
               if (!state || value.sessionId !== sessionId || value.plan.id !== id) throw Error();
-              const found = receipt && state.seen.has(receipt);
-              if (method !== 'read' && !found) throw Error();
+              const confirmed = intent && receiptVersion(value, intent);
+              if (intent && !confirmed) {
+                show({ pending: { id, intent },
+                  error: '今回の保存を確認できません。受付番号だけではなく、版と記録の内容も一致する必要があります。' });
+                return;
+              }
               show({ book: value, note: method !== 'read' ? '保存しました。'
-                : !receipt ? '読み取りのみ。判定は進めていません。'
-                  : found ? '受付番号を照合しました。再送はしていません。'
-                    : '受付番号は確認できません。保存された内容を確認してください。' });
+                : !intent ? '読み取りのみ。判定は進めていません。'
+                  : '版 ' + confirmed + ' の内容と受付番号を照合しました。再送はしていません。' });
             } catch {
-              if (epoch === generation.current && !signal.aborted) show({ error: true, pending: id && { id, receipt } });
+              if (epoch === generation.current && !signal.aborted) show({ pending: id && { id, intent },
+                error: '保存状態・権限・版を確認できません。再送せず読み直してください。' });
             } finally {
               if (epoch === generation.current) locked.current = false;
             }
           }
           function submit(action) {
             const receipt = crypto.randomUUID();
-            void request('record', [data.current.cursor, { ...action, receipt }, Date.now() + 30000], book.plan.id, receipt);
+            void request('record', [data.current.cursor, { ...action, receipt }, Date.now() + 30000], book.plan.id,
+              { before: book, action, receipt });
           }
           function save(p, b) {
             if (book) submit({ result: 'change', body: b });
-            else void request('create', [p, b, Date.now() + 30000], p.id, p.id);
+            else void request('create', [p, b, Date.now() + 30000], p.id, { plan: p, body: b, receipt: p.id });
           }
-          const read = (id, receipt) => request('read', [id], id, receipt);
+          const read = (id, intent) => request('read', [id], id, intent);
           return h('section', { 'aria-label': title, className: 'tk-cg',
             onKeyDown: e => e.stopPropagation(), onPaste: e => e.stopPropagation(),
             onDrop: e => { e.stopPropagation(); e.preventDefault(); } },
@@ -269,10 +300,10 @@
           h('p', null, '手動記録専用。会話・モデル・ツール・操作承認には影響しません。'),
           h('small', null, '入力は専用領域に平文で保存します。秘密や内部の思考は貼らないでください。未保存の入力は画面を離れると消えます。'),
           h('p', { role: 'status' }, busy ? '確認中…' : view.note),
-          view.error && h('p', { role: 'alert' }, '保存状態・権限・版を確認できません。再送せず読み直してください。'),
+          view.error && h('p', { role: 'alert' }, view.error),
           pending && h('div', null, h('small', null, '候補ID: ' + pending.id,
-            pending.receipt ? ' / 受付番号: ' + pending.receipt : ''),
-          button('保存状態を照合', () => read(pending.id, pending.receipt), busy)),
+            pending.intent ? ' / 受付番号: ' + pending.intent.receipt : ''),
+          button('保存状態を照合', () => read(pending.id, pending.intent), busy)),
           editing ? h(Editor, { book, busy, save, back: () => show({ book }) })
             : h(React.Fragment, null,
               button('保存した候補を選ぶ', () => request('list', []), busy),

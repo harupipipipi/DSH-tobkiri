@@ -179,6 +179,14 @@ async function check() {
     await field('根拠・理由').fill(reason);
     await click(label + 'を確定');
   }
+  // Deterministic collision fixture in this disposable browser page only.
+  async function reuseNumber(label, number) {
+    await button(label).evaluate((button, receipt) => {
+      const original = crypto.randomUUID;
+      crypto.randomUUID = () => { crypto.randomUUID = original; return receipt; };
+      button.click();
+    }, number);
+  }
   async function change(answer) {
     await click('変更後の版を追加…');
     await select('対象の状態', 'candidate');
@@ -218,6 +226,17 @@ async function check() {
   await button('合格を確定').dblclick();
   await text('判定対象：表記');
   assert.deepEqual(calls.slice(before), ['record']);
+  const afterMarker = snapshot();
+  const prior = JSON.parse(afterMarker[0]).record.book.versions[0].log[0].receipt;
+  await select('今回の結果', 'unknown');
+  await field('根拠・理由').fill('別の判定では同じ受付番号を使えない');
+  await reuseNumber('結果不明を確定', prior);
+  await text('使用済みの受付番号です。送信していません。');
+  assert.deepEqual(calls.slice(before), ['record'], 'no request with a receipt known to belong to another decision');
+  await restore();
+  await text('判定対象：表記');
+  assert.deepEqual(snapshot(), afterMarker);
+  console.log('PASS known receipt reused for a different decision blocked before sending; list/read restores the actual gate');
   await verdict('pause', '合成表記の確認待ち', '中断');
   await text('中断。再開後も同じ項目です。');
   assert.equal(await canPass(), 0);
@@ -284,6 +303,30 @@ async function check() {
   await text('版 2 / 3 · 要修正');
   assert.equal(await pane().getByRole('combobox').count(), 0);
   console.log('PASS second restart preserves cancel and immutable per-version evidence; old pass only inside historical v1');
+  // A new editor has no local book against which to detect a collision.
+  // The Host rejects it; merely finding the same ID at readback is not proof.
+  await click('保存した候補を選ぶ');
+  await button('判定を読み込む').waitFor();
+  await reuseNumber('新しい候補', id);
+  await text('候補ID: ' + id);
+  await field('対象名').fill(target);
+  await field('判定名（1行1件・上から順に固定）').fill(gates.join('\n'));
+  await select('末尾判定', 'on');
+  await select('版数の上限', '3');
+  await select('対象の状態', 'candidate');
+  await field('候補の公開本文').fill('同じ候補IDで異なる本文\n' + stamp(1));
+  const collision = calls.length;
+  await click('手順と初版を保存');
+  await pane().getByRole('alert').waitFor();
+  await click('保存状態を照合');
+  await text('今回の保存を確認できません。');
+  assert(!(await pane().innerText()).includes('受付番号を照合しました'));
+  assert.equal(await pane().getByRole('combobox').count(), 0);
+  assert.deepEqual(calls.slice(collision), ['create', 'read']);
+  assert.deepEqual(snapshot(), final);
+  await restore();
+  await text('版 3 / 3 · 取消済み');
+  console.log('PASS same candidate ID and plan with different body not confirmed on readback; no retry, old pass not revived');
   await page.close();
   await stop();
 }
