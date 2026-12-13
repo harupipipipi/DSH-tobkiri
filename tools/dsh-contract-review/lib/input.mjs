@@ -61,6 +61,37 @@ function guidance(ref, file, involved) {
     preference: involved.includes(pick) ? pick : null };
 }
 
+function themeConfig(config, allowReset = false) {
+  shape(config, fields, 'unsupported-contract');
+  requireThat((allowReset || Object.keys(config).length > 0) && Object.entries(config).every(([k, value]) =>
+    k === 'preference' ? ['light', 'dark', 'system'].includes(value)
+      : Number.isSafeInteger(value) && value >= 0 && value <= 999), 'unsupported-value');
+}
+
+// Synthetic post-bundle controls, not patch files or settings documents.
+// Construct the target ourselves. Never allow a bundle to move above these rows.
+function laterTheme(value) {
+  if (value === undefined) return [];
+  const code = 'unsupported-later-theme';
+  shape(value, ['profile', 'home', 'overlays'], code);
+  const rows = [];
+  function add(source, patch) {
+    shape(patch, ['config', 'disabled'], code);
+    requireThat(Object.keys(patch).length > 0, code);
+    if (Object.hasOwn(patch, 'config')) themeConfig(patch.config, true);
+    if (Object.hasOwn(patch, 'disabled')) requireThat(typeof patch.disabled === 'boolean', code);
+    rows.push({ source, row: { id: 'ui-theme', name: target, ...patch } });
+  }
+  if (Object.hasOwn(value, 'profile')) add('profile', value.profile);
+  if (Object.hasOwn(value, 'home')) add('home', value.home);
+  if (Object.hasOwn(value, 'overlays')) {
+    requireThat(Array.isArray(value.overlays) && value.overlays.length <= 8, code);
+    value.overlays.forEach((patch, i) => add('overlay:' + (i + 1), patch));
+  }
+  requireThat(rows.length > 0, code);
+  return rows;
+}
+
 function layer(input, involved) {
   shape(input, ['manifest', 'patch', 'document']);
   const { manifest: m, patch } = input;
@@ -80,10 +111,7 @@ function layer(input, involved) {
   shape(patch[0], ['id', 'name', 'config'], 'unsupported-overlay');
   const { id, name: plugin, config } = patch[0];
   requireThat(id === 'ui-theme' && (plugin === undefined || plugin === target), 'unsupported-contract');
-  shape(config, fields, 'unsupported-contract');
-  requireThat(Object.keys(config).length > 0 && Object.entries(config).every(([k, value]) =>
-    k === 'preference' ? ['light', 'dark', 'system'].includes(value)
-      : Number.isSafeInteger(value) && value >= 0 && value <= 999), 'unsupported-value');
+  themeConfig(config);
   const guide = guidance(m.tobkiriReview, input.document, involved);
   return { manifest: m, patch, config, source: {
     id: m.name, version: m.version, declarationSha256: digest({ manifest: m, patch }), guide,
@@ -101,10 +129,11 @@ export function parse(bytes) {
     const compact = raw.replace(/"(?:[^"\\]|\\.)*"|\s+/gu, s => s.startsWith('"') ? s : '');
     requireThat(compact === JSON.stringify(data));
   } catch { throw new Refusal('invalid-json'); }
-  shape(data, ['format', 'runtime', 'layers']);
+  shape(data, ['format', 'runtime', 'layers', 'laterTheme']);
   requireThat(data.format === 'dsh-display-review/1' && fixed(data.runtime), 'unsupported-format');
   requireThat(Array.isArray(data.layers) && data.layers.length === 2, 'two-layers-required');
   const ids = data.layers.map(item => item?.manifest?.name);
   requireThat(ids.every(name) && ids[0] !== ids[1], 'ambiguous-identity');
-  return { runtime: data.runtime, layers: data.layers.map(x => layer(x, ids)), inputSha256: sha(bytes) };
+  return { runtime: data.runtime, layers: data.layers.map(x => layer(x, ids)),
+    later: laterTheme(data.laterTheme), inputSha256: sha(bytes) };
 }

@@ -1,7 +1,7 @@
 # 表示設定の上書きを、適用前に比較する CLI
 
 同じ `ui-theme` 行を 2 つの宣言が上書きすると、後の `config` が前の
-**オブジェクトごと**置き換えます。サンプルでは表示色が light → dark に変わる
+**オブジェクトごと**置き換えます。サンプルでは配色の設定が light → dark に変わる
 だけでなく、前の `fontSize: 17` が消え、公式の既定値 14 に戻ります。
 この CLI は失われた値と競合した値を分け、文字サイズを両方残す light 案・dark 案を比較します。
 
@@ -22,13 +22,16 @@ node review.mjs < examples/disagreement.json
 node review.mjs --cancel
 ```
 
-1. `before` は指定順で合成した設定の有効値。各 `claims` の `different-values` は
+1. `before` は指定した2宣言だけを合成し、既定値を補った4項目の値です。各 `claims` の `different-values` は
    明示値の不一致、`removed-by-later-config` は後の宣言でキーが消えることを表します。
    `no-conflict-in-scope` は指定範囲内だけの判定です。
 2. `proposals` は独立の仮バンドル名、対象 2 件の版固定、適用順、各手順の根拠、
-   検証結果と仮合成後の `after` を含みます。元の行を変更せず、メモリ内の末尾に
-   同じ ID の設定行を重ねて検証します。`keeps-current-display` は設定が変わっても
-   4 項目の有効値が変わらない案です。候補の先頭を自動選択しません。
+   検証結果と仮合成後の `after` を含みます。元の行を変更せず、2宣言の直後に
+   同じ ID の仮バンドルを重ねます。`configEffect` は4項目の比較結果
+   （`changed` / `unchanged`）、`changedFields` は差のある項目名です。
+   例えば [system は OS の配色に従う](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/ui-theme/src/client/index.ts#L416-L424) ため、
+   system → light でも画面が明るいままの場合があります。実画面は常に
+   `displayEffect: "unverified"`。出力形式は `dsh-display-plan/2` で、旧形式の選択 ID は無効です。
 3. 比較して選んだ案の `reviewId` を 64 桁のまま手入力し、
    `node review.mjs --pick <reviewId> < examples/disagreement.json` の
    `<reviewId>` 部分だけ置き換えます。**同じ入力**で再検証し、
@@ -38,6 +41,34 @@ node review.mjs --cancel
 4. 終了コード 2 は `blocked`（依存・公式スキーマ不適合等）または
    `refused`（未対応の入力・版ずれ等）。検証できない場合に成功案は出しません。
    終了コード 0 は診断・選択・中止が完了した意味で、競合なしの保証ではありません。
+
+## 後から上書きされる例を調べる
+
+入力の最上位に任意の `laterTheme` を追加できます。下記は **合成した ui-theme 行だけ** の例です。
+省略時は結果の `laterTheme` が null となり、2宣言の後に何があるかは未確認です。
+
+```json
+{
+  "laterTheme": {
+    "profile": { "config": { "fontSize": 16 } },
+    "home": { "config": { "preference": "system" } },
+    "overlays": [{ "disabled": true }]
+  }
+}
+```
+
+[公式の順序](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/boot/app-boot/src/profile-context.ts#L75-L85) に従い、
+バンドルの後に profile → home → overlays の配列順で検査します。各欄は省略可、
+全体で1件以上。profile・home は各1件、overlays は最大8件です。各行は4項目以内の
+`config`（空オブジェクトは既定値に戻す）と真偽値の `disabled` の片方または両方だけです。
+実際のファイル名・環境変数・ユーザー設定は指定しません。
+
+[config と disabled は別々に上書き](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/vendor/include/src/patch.ts#L165-L170) されます。
+上の例では home が config 全体を置き換え、overlay:1 が行を無効にします。
+後置の config がある場合は案と偶然同値でも `later-config-replaces-bundle`、
+最後の disabled が true なら `theme-disabled`。前の2宣言の診断は残し、
+`blocked` として候補を出しません。`laterTheme.projectedConfig` は指定した全層の
+合成値で、無効な行や不正な設定では null です。後置層の変更でも選択をやり直します。
 
 ## 自分で宣言を用意する場合
 

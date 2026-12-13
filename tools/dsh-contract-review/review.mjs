@@ -12,6 +12,7 @@ const advice = {
   'unsupported-identity': '対応する公開識別子・固定版が必要です。',
   'unsupported-contract': '対象は ui-theme の色選択と文字サイズだけです。',
   'unsupported-overlay': '各宣言に既存表示行の上書き 1 件だけが必要です。',
+  'unsupported-later-theme': '後置の合成テーマは profile・home 各1件、overlays 最大8件の config・disabled だけです。',
   'unsupported-value': '公開設定の値が対応範囲外です。',
   'unsupported-peer': '対象外または不足している依存先があります。',
   'unsupported-requirement': '依存版の範囲が対象外です。',

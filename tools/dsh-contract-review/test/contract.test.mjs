@@ -74,13 +74,107 @@ test('official schema, runtime and peer mismatches block proposals without alter
   }
 });
 
-test('a missing property may already equal the default; distinguish targeting a row from a display change', () => {
+test('only projected settings, not screen effects, can be compared to defaults', () => {
   const input = fixture();
   input.layers[0].patch[0].config.fontSize = 14;
   const { proposals } = review(bytes(input));
-  assert.deepEqual(proposals.map(p => p.effect), ['changes-display', 'keeps-current-display']);
+  assert.deepEqual(proposals.map(p => p.configEffect), ['changed', 'unchanged']);
+  assert.deepEqual(proposals.map(p => p.changedFields), [['preference'], []]);
+  assert(proposals.every(p => p.displayEffect === 'unverified' && !Object.hasOwn(p, 'effect')));
   assert.deepEqual(proposals[1].checks.targetedRows, ['ui-theme']);
   assert.equal(proposals[1].checks.activationTested, false);
+});
+
+test('system and light can resolve to the same palette; the CLI does not inspect OS or user settings', () => {
+  const input = fixture();
+  input.layers[0].patch[0].config = { preference: 'light' };
+  input.layers[1].patch[0].config = { preference: 'system' };
+  const result = review(bytes(input));
+  const [light] = result.proposals;
+  assert.equal(result.engine.format, 'dsh-display-plan/2');
+  assert.equal(result.laterTheme, null);
+  assert.equal(result.before.preference, 'system');
+  assert.equal(light.after.preference, 'light');
+  assert.deepEqual(light.changedFields, ['preference']);
+  assert.equal(light.displayEffect, 'unverified');
+});
+
+test('a later config owns the whole object, even if it happens to match an option', () => {
+  const input = fixture('disagreement');
+  const pair = review(bytes(input));
+  for (const config of [{}, { fontSize: 12 }, pair.proposals[0].bundle.config]) {
+    input.laterTheme = { profile: { config } };
+    const data = bytes(input);
+    const blocked = review(data);
+    assert.equal(blocked.status, 'blocked');
+    assert.deepEqual(blocked.claims, pair.claims);
+    assert(blocked.guidanceDisagrees);
+    assert.deepEqual(blocked.failures, [{ code: 'later-config-replaces-bundle', source: 'profile' }]);
+    assert.equal(blocked.laterTheme.projectedConfig.preference, config.preference ?? 'system');
+    assert.equal(blocked.laterTheme.projectedConfig.fontSize, config.fontSize ?? 14);
+    assert.deepEqual(blocked.proposals, []);
+    assert.equal(blocked.selected, null);
+    refusal(() => review(data, pair.proposals[0].reviewId), 'stale-or-unknown-option');
+    assert.deepEqual(data, bytes(input));
+  }
+});
+
+test('profile, home and overlays follow DSH order and track disabled separately from config', () => {
+  const input = fixture();
+  input.laterTheme = {
+    overlays: [{ config: { codeFontSize: 13 } }, { disabled: true }],
+    home: { config: { preference: 'dark' } },
+    profile: { config: { fontSize: 18 }, disabled: false },
+  };
+  const report = review(bytes(input));
+  assert.deepEqual(report.laterTheme.order, ['profile', 'home', 'overlay:1', 'overlay:2']);
+  assert.deepEqual(report.failures, [
+    { code: 'later-config-replaces-bundle', source: 'overlay:1' },
+    { code: 'theme-disabled', source: 'overlay:2' },
+  ]);
+  assert.equal(report.laterTheme.projectedConfig, null);
+  assert.deepEqual(report.proposals, []);
+  input.laterTheme.overlays = [{ disabled: false }];
+  const home = review(bytes(input));
+  assert.equal(home.laterTheme.configSource, 'home');
+  assert.equal(home.laterTheme.projectedConfig.fontSize, 14);
+  assert.equal(home.laterTheme.projectedConfig.preference, 'dark');
+  assert.equal(home.status, 'blocked');
+});
+
+test('a disabled theme cannot be repaired by config; explicit re-enable invalidates old selections', () => {
+  const input = fixture();
+  const pair = review(bytes(input));
+  input.laterTheme = { profile: { disabled: true } };
+  const blocked = review(bytes(input));
+  assert.deepEqual(blocked.failures, [{ code: 'theme-disabled', source: 'profile' }]);
+  assert.equal(blocked.laterTheme.projectedConfig, null);
+  assert.deepEqual(blocked.proposals, []);
+  input.laterTheme.home = { disabled: false };
+  const enabled = review(bytes(input));
+  assert.equal(enabled.status, 'review-required');
+  assert.equal(enabled.laterTheme.disabledSource, 'home');
+  assert.deepEqual(enabled.laterTheme.projectedConfig, pair.before);
+  assert.deepEqual(options(enabled), options(pair));
+  assert.notEqual(enabled.proposals[0].reviewId, pair.proposals[0].reviewId);
+  refusal(() => review(bytes(input), pair.proposals[0].reviewId), 'stale-or-unknown-option');
+  assert.equal(review(bytes(input), enabled.proposals[0].reviewId).applied, false);
+});
+
+test('later themes are bounded in-memory literals only, never loaders, paths or settings documents', () => {
+  const input = fixture();
+  for (const laterTheme of [
+    {}, null, { profile: {} }, { profile: { disabled: 'true' } }, { home: 'DUMMY' },
+    { home: { config: { preference: { expression: 'DUMMY' } } } },
+    { home: { config: { textFontFamily: 'DUMMY' } } }, { profile: { disabled: false, path: 'DUMMY' } },
+    { overlays: [{ insert: [] }] }, { overlays: Array(9).fill({ disabled: false }) },
+  ]) assert.throws(() => review(bytes({ ...input, laterTheme })), Refusal);
+  input.laterTheme = { profile: { config: { fontSize: 23 } } };
+  const invalid = review(bytes(input));
+  assert.equal(invalid.status, 'blocked');
+  assert(invalid.failures.some(x => x.code === 'invalid-later-config'));
+  assert.deepEqual(invalid.proposals, []);
+  assert.equal(invalid.applied || invalid.approved, false);
 });
 
 test('per-step references bind both conflicting guides without letting advice change options', () => {
