@@ -1,0 +1,30 @@
+{
+  "name": "dsh-tobkiri-replicate-receipts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Explicit Replicate prediction receipts for a trusted DSH Host. No credentials or live transport included.",
+  "license": "MIT",
+  "type": "module",
+  "exports": "./index.js",
+  "engines": {
+    "node": ">=22.19.0",
+    "dsh": "0.3.0-rc.1"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "~4.2.0",
+    "@deepseek-ai/dsh-commands": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1"
+  },
+  "dependencies": {
+    "zod": "4.6.6"
+  },
+  "devDependencies": {
+    "@deepseek-ai/dsh-session-data": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-session-store": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-storage-json": "0.3.0-rc.1"
+  }
+}
