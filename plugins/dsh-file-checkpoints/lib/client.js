@@ -36,6 +36,13 @@ window.__ModuleLoader__.load({
         end > 0 && block(right.slice(-end), ' '));
     }
 
+    // Local display window only. The Host does not return an expiry time.
+    function remaining(at, page) {
+      if (!at || at.page !== page || document.visibilityState !== 'visible' || !Number.isFinite(at.tick)) return 0;
+      const tick = window.performance?.now?.();
+      return Number.isFinite(tick) && tick >= at.tick ? Math.max(0, 60000 - (tick - at.tick)) : 0;
+    }
+
     function Panel({ session }) {
       const [view, show] = R.useState(null);
       const [review, inspect] = R.useState(null);
@@ -44,6 +51,22 @@ window.__ModuleLoader__.load({
       const [error, warn] = R.useState('');
       const [result, report] = R.useState('');
       const [checked, mark] = R.useState(false);
+      const [page, changePage] = R.useState(0);
+      R.useEffect(() => {
+        const invalidate = () => { changePage(n => n + 1); mark(false); };
+        document.addEventListener('visibilitychange', invalidate);
+        window.addEventListener('pagehide', invalidate);
+        return () => {
+          document.removeEventListener('visibilitychange', invalidate);
+          window.removeEventListener('pagehide', invalidate);
+        };
+      }, []);
+      R.useEffect(() => {
+        if (!review?.at || review.conflict) return;
+        const timer = setTimeout(() => inspect(prev => prev === review ? { ...prev, at: null } : prev),
+          remaining(review.at, page));
+        return () => clearTimeout(timer);
+      }, [review, page]);
       const current = R.useRef(null);
       R.useEffect(() => () => current.current?.abort(), []);
       async function call(op, args = {}) {
@@ -63,9 +86,11 @@ window.__ModuleLoader__.load({
           return value;
         }
         try {
+          const at = op === 'review' && document.visibilityState === 'visible'
+            ? { page, tick: window.performance?.now?.() } : null;
           const value = await send(op, args);
           if (!value) return;
-          if (op === 'review') inspect(value);
+          if (op === 'review') inspect({ ...value, at });
           else if (op === 'list') show(value);
           else {
             report(value.message);
@@ -79,6 +104,7 @@ window.__ModuleLoader__.load({
       const btn = (label, onClick, disabled = false, className) => h('button',
         { type: 'button', onClick, disabled: busy || disabled, className }, label);
       function confirmView() {
+        const conflict = review.conflict || (!remaining(review.at, page) && '現在版は未確認です。もう一度差分を確認してください。');
         const verb = review.oldText === null ? '削除して作成前に戻す' :
           review.newText === null ? '削除前の内容で再作成' : '編集前の内容で上書き';
         return h('div', null,
@@ -86,9 +112,9 @@ window.__ModuleLoader__.load({
           h('p', null, '− 編集前 / ＋ 編集後（各行を引用符で囲み、改行は \\n、CR は \\r と表示）'),
           diff(review.oldText, review.newText),
           h('p', null, '編集直後の版：', review.version),
-          review.conflict ? h('p', { role: 'alert' }, review.conflict) :
+          conflict ? h('p', { role: 'alert' }, conflict) :
             h('div', null,
-              h('p', null, '現在版と一致。処理中は他の編集を止めてください。確認は60秒間有効です。'),
+              h('p', null, '比較時点の版と一致。確認欄は比較開始から最長60秒で閉じます。サーバーの有効期限を示すものではありません。処理中は他の編集を止めてください。'),
               review.newText === null && h('p', null, '内容のみ再作成します。以前の権限・日時は戻りません。'),
               h('label', null, h('input', { type: 'checkbox', checked, onChange: e => mark(e.target.checked) }),
                 ' この1ファイルの差分と版を確認しました'),
