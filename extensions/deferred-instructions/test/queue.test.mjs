@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { queue } from '../src/queue.js'
+import { apply } from '../index.js'
+import { domain, queue } from '../src/queue.js'
 
 const draft = { title: 'A', reason: 'B', instruction: '確認する', checkpoint: 'idle' }
 const sessionId = 'fixture'
 function fixture() {
-  const session = { id: sessionId, header: { createdAt: 9000 }, seq: 7 }
+  const session = { id: sessionId, header: { createdAt: 9000, cwd: '/fixture' }, seq: 7 }
   const agent = { session, status: 'idle', inbox: { nextTurn: [], nextStep: [] } }
   const proposal = { cardId: 'note', title: '例', brief: 'メモ', turn: 1, details: { instruction: 'never inserted' } }
   const cards = { proposals: { note: proposal }, decisions: {} }
@@ -58,62 +59,83 @@ test('reopen persisted board; reject stale generation, stale revision, sequence 
   await assert.rejects(f.send('add', added, { id: randomUUID(), draft, cardId: 'note' }), /conflict/)
   const review = await f.send('review', added)
   f.session.seq++
-  await assert.rejects(f.send('reserve', added, { stamp: review.stamp }), /conflict/)
+  await assert.rejects(f.send('select', added, { stamp: review.stamp }), /conflict/)
   f.reboot()
   const reopened = await f.read()
   assert.deepEqual(reopened.entries, added.entries)
   await assert.rejects(f.send('dismiss', added), /conflict/)
   await assert.rejects(f.send('review', added), /conflict/)
+  await assert.rejects(f.send('select', reopened, { stamp: review.stamp }), /conflict/)
   await f.send('edit', reopened, { draft: { ...draft, instruction: '改訂' } })
   await assert.rejects(f.send('later', reopened), /conflict/)
   assert.equal((await f.read()).entries[0].rev, 2)
 })
 
-test('a durable write failure cannot grant placement, concurrent reservations cannot both win', async () => {
+test('concurrent reads never consume, stage, enqueue, or write anything', async () => {
+  const f = fixture()
+  const added = await f.send('add', await f.read(), { draft, cardId: 'note' })
+  const before = structuredClone(f.files)
+  f.table.put = async () => assert.fail('unexpected write')
+  const review = await f.send('review', added)
+  assert.ok(review.prompt.includes(f.id + '・第1版・カード note・ターン 1'))
+  assert.ok(!review.prompt.includes('never inserted'))
+  const select = () => f.send('select', added, { stamp: review.stamp })
+  for (const result of await Promise.all([select(), select()])) assert.deepEqual(result, review)
+  assert.deepEqual(f.files, before)
+  assert.deepEqual(await f.read(), added)
+  assert.deepEqual(f.agent.inbox, { nextStep: [], nextTurn: [] })
+  assert.deepEqual(f.cards.decisions, {})
+  f.cards.decisions.note = { phase: 'accepted' }
+  await assert.rejects(select(), /conflict/)
+})
+
+test('a rejected storage write leaves the previous version and note intact', async () => {
   const f = fixture()
   const added = await f.send('add', await f.read(), { draft })
-  const { stamp, prompt } = await f.send('review', added)
-  const put = f.table.put
   f.table.put = async () => { throw Error('simulated failure') }
-  await assert.rejects(f.send('reserve', added, { stamp }), /simulated failure/)
-  assert.equal((await f.read()).entries[0].phase, 'pending')
-  f.table.put = put
-  const [a, b] = await Promise.allSettled([f.send('reserve', added, { stamp }), f.send('reserve', added, { stamp })])
-  assert.equal(a.status, 'fulfilled')
-  assert.equal(a.value.prompt, prompt)
-  assert.equal(b.status, 'rejected')
-  assert.equal(b.reason.message, 'conflict')
-  f.reboot()
-  const reopened = await f.read()
-  assert.equal(reopened.entries[0].phase, 'reserved')
-  await assert.rejects(f.send('reserve', reopened, { stamp }), /conflict/)
-  await assert.rejects(f.send('restore', reopened), /conflict/)
-  await assert.rejects(f.send('receipt', a.value, { placed: false, stamp: a.value.receiptStamp }), /conflict/)
+  await assert.rejects(f.send('edit', added, { draft: { ...draft, instruction: '変更' } }), /simulated failure/)
+  assert.deepEqual(await f.read(), added)
 })
 
-test('receipt records placement, prior draft rev stays in prompt, no replay on success', async () => {
+test('a lost write acknowledgement is not retried; the id and version guard another add', async () => {
   const f = fixture()
-  const view = await f.send('add', await f.read(), { draft })
-  const checked = await f.send('review', view)
-  const reserved = await f.send('reserve', view, { stamp: checked.stamp })
-  assert.ok(reserved.prompt.includes(f.id + '・第1版・本人'))
-  await assert.rejects(f.send('receipt', reserved, { placed: false }), /conflict/)
-  const saved = await f.send('receipt', reserved, { placed: true, stamp: reserved.receiptStamp })
-  assert.equal(saved.entries[0].phase, 'staged')
-  await assert.rejects(f.send('receipt', reserved, { placed: true, stamp: reserved.receiptStamp }), /conflict/)
-  await assert.rejects(f.send('review', saved), /conflict/)
-  const cleared = await f.send('dismiss', saved)
-  assert.ok(!Object.hasOwn(cleared.entries[0], 'draft'))
-})
-
-test('session switch during durable write withholds placement grant even when commit succeeded', async () => {
-  const f = fixture()
-  const view = await f.send('add', await f.read(), { draft })
-  const checked = await f.send('review', view)
+  const before = await f.read()
   const put = f.table.put
-  f.table.put = async (...args) => { await put(...args); f.session.seq++ }
-  await assert.rejects(f.send('reserve', view, { stamp: checked.stamp }), /conflict/)
-  assert.equal((await f.read()).entries[0].phase, 'reserved')
+  let writes = 0
+  f.table.put = async (...args) => { writes++; await put(...args); throw Error('lost acknowledgement') }
+  await assert.rejects(f.send('add', before, { draft }), /lost acknowledgement/)
+  await assert.rejects(f.send('add', before, { draft }), /conflict/)
+  const after = await f.read()
+  await assert.rejects(f.send('add', after, { draft }), /conflict/)
+  assert.equal(writes, 1)
+  assert.equal(after.entries.length, 1)
+  assert.equal(after.entries[0].phase, 'pending')
+})
+
+test('legacy reservations and placement records survive restart; neither can be reopened or acknowledged', async () => {
+  for (const phase of ['reserved', 'staged']) {
+    const f = fixture()
+    const added = await f.send('add', await f.read(), { draft })
+    const [bucket] = f.files.keys()
+    const legacy = domain.tables.queues.valueSchema.parse({
+      version: 3, entries: [{ ...added.entries[0], phase }],
+    })
+    await f.table.put(bucket, legacy)
+    f.reboot()
+    const old = await f.read()
+    assert.deepEqual(old.entries, legacy.entries)
+    for (const op of ['review', 'select', 'edit', 'restore', 'later', 'separate', 'reserve', 'receipt']) {
+      await assert.rejects(f.send(op, old, { draft }))
+    }
+    await assert.rejects(f.send('receipt', old, { placed: false }))
+    assert.deepEqual(await f.read(), old)
+    const another = await f.send('add', old, { id: randomUUID(), draft })
+    assert.deepEqual(another.entries[0], legacy.entries[0])
+    const cleared = await f.send('dismiss', another)
+    const tombstone = cleared.entries.find(item => item.id === f.id)
+    assert.equal(tombstone.phase, 'dismissed')
+    assert.ok(!Object.hasOwn(tombstone, 'draft'))
+  }
 })
 
 test('foreign, inherited, archived and read-only targets are not admitted', async () => {
@@ -140,21 +162,67 @@ test('strict schema rejects unexpected fields, commands, references and invisibl
   assert.equal(f.files.size, 0)
 })
 
-test('one confirmation covers only the reviewed item, version and editor outcome', async () => {
+test('the selection check belongs to the exact session, board, item, revision and policy', async () => {
   const f = fixture()
   const first = await f.send('add', await f.read(), { draft })
   const other = randomUUID()
   const current = await f.send('add', first, { id: other, draft })
   const { stamp } = await f.send('review', current)
-  await assert.rejects(f.send('reserve', current, { id: other, stamp }), /conflict/)
+  const select = (params = {}) => f.send('select', current, { stamp, ...params })
+  await assert.rejects(select({ id: other }), /conflict/)
+  await assert.rejects(select({ stamp: current.generation }), /conflict/)
+  await assert.rejects(select({ sessionId: 'elsewhere' }), /unavailable/)
+  f.agent.inbox.nextStep.push({})
+  await assert.rejects(select(), /busy/)
+  f.agent.inbox.nextStep.pop()
+  f.session.header.cwd = '/elsewhere'
+  await assert.rejects(select(), /conflict/)
+  f.session.header.cwd = '/fixture'
+  f.ctx.sandboxPolicy.resolve = () => ({ mode: 'danger-full-access' })
+  await assert.rejects(select(), /conflict/)
+  f.ctx.sandboxPolicy.resolve = () => ({ mode: 'workspace-write' })
   const edited = await f.send('edit', current, { draft: { ...draft, instruction: '変更' } })
-  await assert.rejects(f.send('reserve', edited, { stamp }), /conflict/)
+  await assert.rejects(select(), /conflict/)
+  await assert.rejects(select({ version: edited.version }), /conflict/)
   const reviewed = await f.send('review', edited)
-  const reserved = await f.send('reserve', edited, { stamp: reviewed.stamp })
-  assert.equal((await f.read()).receiptStamp, undefined)
-  const notPlaced = await f.send('receipt', reserved, { stamp: reserved.receiptStamp, placed: false })
-  assert.equal(notPlaced.entries.find(item => item.id === f.id).phase, 'pending')
-  await assert.rejects(f.send('reserve', notPlaced, { stamp: reviewed.stamp }), /conflict/)
-  assert.equal((await f.send('review', notPlaced)).prompt, reviewed.prompt)
+  assert.ok(reviewed.prompt.includes(f.id + '・第2版・本人'))
+  assert.deepEqual(await f.send('select', edited, { stamp: reviewed.stamp }), reviewed)
+  const changed = await f.send('later', edited, { id: other })
+  await assert.rejects(f.send('select', changed, { stamp: reviewed.stamp }), /conflict/)
 })
 
+test('the bridge rejects old clients and old actions under either protocol', async () => {
+  const f = fixture()
+  let route
+  await apply({
+    ...f.ctx, storageDomain: { open: async () => ({ table: () => f.table }) },
+    effect() {}, connection: { fetch: { register(value) { route = value } } },
+  })
+  const call = (body, protocol) => route.fetch(new Request('http://dsh.internal' + route.path, {
+    method: 'POST', headers: {
+      host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000',
+      'content-type': 'application/json', 'x-tobkiri-checkpoint': protocol,
+    }, body: JSON.stringify({ sessionId, ...body }),
+  }))
+  assert.equal((await call({ op: 'list' }, 'draft-1')).status, 409)
+  const initial = await call({ op: 'list' }, 'selection-2')
+  assert.equal(initial.status, 200)
+  const { generation, version } = await initial.json()
+  const add = { op: 'add', id: f.id, draft, stamp: generation, version }
+  assert.equal((await call(add, 'draft-1')).status, 409)
+  const added = await (await call(add, 'selection-2')).json()
+  const item = { id: f.id, version: added.version, stamp: generation }
+  const review = await (await call({ ...item, op: 'review' }, 'selection-2')).json()
+  assert.ok(review.stamp)
+  const before = structuredClone(f.files)
+  for (const protocol of ['draft-1', 'selection-2']) {
+    for (const op of ['reserve', 'receipt']) {
+      const result = await call({ ...item, op, stamp: review.stamp }, protocol)
+      assert.equal(result.status, 409)
+      assert.equal(result.headers.get('cache-control'), 'no-store')
+    }
+  }
+  assert.equal((await call({ ...item, op: 'select', stamp: review.stamp, placed: true }, 'selection-2')).status, 409)
+  assert.equal((await call({ ...item, op: 'select', stamp: review.stamp }, 'selection-2')).status, 200)
+  assert.deepEqual(f.files, before)
+})

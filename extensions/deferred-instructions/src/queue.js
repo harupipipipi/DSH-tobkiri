@@ -24,9 +24,9 @@ export const domain = {
 }
 const request = z.strictObject({
   sessionId: token,
-  op: z.enum(['list', 'cards', 'add', 'edit', 'later', 'separate', 'restore', 'dismiss', 'review', 'reserve', 'receipt']),
+  op: z.enum(['list', 'cards', 'add', 'edit', 'later', 'separate', 'restore', 'dismiss', 'review', 'select']),
   version: revision.optional(), id: z.uuid().optional(), cardId: token.optional(), draft: draft.optional(),
-  stamp: token.optional(), placed: z.boolean().optional(),
+  stamp: token.optional(),
 })
 
 export class Conflict extends Error {}
@@ -49,10 +49,9 @@ function cards(ctx, session) {
 
 export function queue(ctx, table) {
   const generations = new WeakMap()
-  // The acknowledgement is returned only to the reserving view, never by
-  // list(). A host restart leaves unresolved reservations non-replayable.
+  // A review is valid only on this Host, for this session and this note.
+  // It is never a capability to write a draft, enqueue, or send anything.
   const secret = randomUUID()
-  const receipt = (generation, id, version) => key([secret, 'receipt', generation, id, version])
   function live(id) {
     const session = ctx.sessions.get(id)
     const agent = ctx.agents.get(id)
@@ -65,7 +64,7 @@ export function queue(ctx, table) {
     const idle = agent.status === 'idle' && agent.inbox.nextTurn.length === 0 && agent.inbox.nextStep.length === 0
     const bucket = key([id, session.header.createdAt])
     const generation = generations.get(session)
-    const stamp = key([bucket, generation, session.seq, mode, idle])
+    const stamp = key([bucket, generation, session.seq, session.header.cwd, mode, idle])
     return { session, bucket, generation, idle, stamp }
   }
 
@@ -80,8 +79,7 @@ export function queue(ctx, table) {
       return { cards: cards(ctx, session).filter(card => !known.has(card.cardId)), generation }
     }
     requireThat(state.version === r.version && r.id)
-    if (r.op === 'receipt') requireThat(r.stamp === receipt(generation, r.id, r.version))
-    else if (r.op !== 'reserve') requireThat(r.stamp === generation)
+    if (r.op !== 'select') requireThat(r.stamp === generation)
     const row = state.entries.find(item => item.id === r.id)
     const resolve = id => {
       const found = cards(ctx, session).find(card => card.cardId === id)
@@ -100,27 +98,22 @@ export function queue(ctx, table) {
       if (r.op === 'dismiss') {
         delete next.draft
         next.phase = 'dismissed'
-      } else if (r.op === 'receipt') {
-        requireThat(row.phase === 'reserved' && typeof r.placed === 'boolean')
-        next.phase = r.placed ? 'staged' : 'pending'
       } else {
+        // Keep old reserved/staged records intact. Only explicit dismissal
+        // above can retire one; there is no retry or acknowledgement route.
         requireThat(['pending', 'later', 'separate'].includes(row.phase))
-        if (r.op === 'review' || r.op === 'reserve') {
+        if (r.op === 'review' || r.op === 'select') {
           requireThat(idle && row.phase === 'pending', 'busy')
           if (row.origin) requireThat(resolve(row.origin.cardId).turn === row.origin.turn)
-          const proof = key([secret, 'review', stamp, state.version, row.id, row.rev, prompt(row)])
-          if (r.op === 'review') return { prompt: prompt(row), stamp: proof, version: state.version, generation }
-          requireThat(r.stamp === proof)
-          // The durable one-shot reservation precedes the local editor change.
-          // Losing the reply leaves an uncertain record, never a replay permit.
-          next.phase = 'reserved'
-        } else {
-          if (r.op === 'edit') {
-            requireThat(r.draft)
-            next.draft = r.draft
-            next.rev++
-          } else next.phase = r.op === 'restore' ? 'pending' : r.op
+          const proof = key([secret, 'selection-2', stamp, state.version, row.id, row.rev, prompt(row)])
+          if (r.op === 'select') requireThat(r.stamp === proof)
+          return { prompt: prompt(row), stamp: proof, version: state.version, generation }
         }
+        if (r.op === 'edit') {
+          requireThat(r.draft)
+          next.draft = r.draft
+          next.rev++
+        } else next.phase = r.op === 'restore' ? 'pending' : r.op
       }
     }
     const rest = state.entries.filter(item => item.id !== r.id)
@@ -129,10 +122,6 @@ export function queue(ctx, table) {
     requireThat(entries.filter(item => item.phase !== 'dismissed').length <= 64, 'full')
     const updated = board.parse({ version: state.version + 1, entries })
     await table.put(bucket, updated)
-    if (r.op === 'reserve') {
-      requireThat(live(r.sessionId).stamp === stamp)
-      return { ...view(updated), prompt: prompt(row), receiptStamp: receipt(generation, r.id, updated.version) }
-    }
     return view(updated)
   }
 

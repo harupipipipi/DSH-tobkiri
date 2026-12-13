@@ -90,13 +90,13 @@ const endpoint = 'api/tobkiri-checkpoint/queue'
 const figure = async (page, name) => {
   if (SCREENSHOTS) await page.screenshot({ path: join(SCREENSHOTS, name + '.png'), animations: 'disabled' })
 }
-const call = (page, body) => page.evaluate(async ({ endpoint, body }) => {
+const call = (page, body, protocol = 'selection-2') => page.evaluate(async ({ endpoint, body, protocol }) => {
   const response = await fetch(endpoint, {
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-tobkiri-checkpoint': 'draft-1' },
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-tobkiri-checkpoint': protocol },
     body: JSON.stringify(body),
   })
   return { status: response.status, data: await response.json() }
-}, { endpoint, body })
+}, { endpoint, body, protocol })
 
 async function open(page, name) {
   const pane = page.getByRole('region', { name: '保留した指示' })
@@ -130,6 +130,24 @@ async function first(page) {
   const other = await open(page, 'beta')
   assert.equal(await other.item.count(), 0)
 }
+// Force the competing tab to persist and restore its own draft. Do not
+// infer that it was saved just because its current editor displays text.
+async function saveAndRestore(page, editor, value) {
+  await editor.focus()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.insertText(value)
+  await editor.filter({ hasText: value }).waitFor()
+  await page.waitForFunction(expected => {
+    const draft = JSON.parse(localStorage.getItem('dsh.conversation.test-35-alpha') || 'null')?.draft
+    return (typeof draft === 'string' ? draft : draft?.text) === expected
+  }, value)
+  await page.reload()
+  const restored = await open(page, 'alpha')
+  await restored.editor.filter({ hasText: value }).waitFor()
+  return restored.editor
+}
+
 async function restarted(page) {
   const { pane, button, editor, item } = await open(page, 'alpha')
   await item.filter({ hasText: '先送り · 内容 第1版' }).waitFor()
@@ -141,57 +159,86 @@ async function restarted(page) {
   await pane.getByLabel('次に伝えたい内容').fill('キャンセルする文')
   await button('取り消す').click()
   await item.filter({ hasText: note }).waitFor()
-  await editor.focus()
-  await page.keyboard.insertText('先に入力した未送信の文')
-  await button('反映内容を確認').click()
-  await pane.getByRole('status').filter({ hasText: '上書きしません' }).waitFor()
-  assert.equal(await editor.innerText(), '先に入力した未送信の文')
-  await editor.focus()
-  await page.keyboard.press('ControlOrMeta+a')
-  await page.keyboard.press('Backspace')
-  await button('反映内容を確認').click()
-  await button('未送信の下書きに反映').waitFor()
-  await button('取り消す').click()
-  assert.equal((await editor.innerText()).trim(), '')
-  await button('反映内容を確認').click()
-  await button('未送信の下書きに反映').waitFor()
   const sessionId = 'test-35-alpha'
-  const { data } = await call(page, { op: 'list', sessionId })
+  const list = { op: 'list', sessionId }
+  const preview = pane.getByLabel('手動コピー用の本文')
+  const select = button('再確認して本文を選択')
+  assert.equal((await call(page, list, 'draft-1')).status, 409)
+  await button('本文を確認').click()
+  await preview.waitFor()
+  await button('一覧に戻る').click()
+  assert.equal((await editor.innerText()).trim(), '')
+  await button('本文を確認').click()
+  await preview.waitFor()
+  const { data } = await call(page, list)
   const entry = data.entries[0]
   const changed = await call(page, { op: 'edit', sessionId, id: entry.id, version: data.version,
     stamp: data.generation, draft: { ...entry.draft, instruction: note + '（改訂）' } })
   assert.equal(changed.status, 200)
-  await button('未送信の下書きに反映').click()
+  await select.click()
   await pane.getByRole('status').filter({ hasText: '版・会話・候補が変わりました' }).waitFor()
+  await preview.waitFor({ state: 'hidden' })
   assert.equal((await editor.innerText()).trim(), '')
   await button('一覧を更新').click()
   await item.filter({ hasText: '（改訂）' }).waitFor()
-  await button('反映内容を確認').click()
-  await button('未送信の下書きに反映').waitFor()
-  await pane.locator('pre').filter({ hasText: '（改訂）' }).waitFor()
-  const preview = await pane.locator('pre').textContent()
-  assert.match(preview, /カード .*・ターン 1/)
-  assert.ok(!preview.includes('Synthetic ignored detail'))
+
+  // The original tab can still look empty after a peer has persisted text.
+  // Both a pre-existing peer draft and an edit after review must survive.
+  const peer = await page.context().newPage()
+  peer.setDefaultTimeout(6500)
+  await peer.goto(page.url())
+  const other = await open(peer, 'alpha')
+  const peerEditor = await saveAndRestore(peer, other.editor, '別タブで先に保存した文')
+  await button('本文を確認').click()
+  await preview.waitFor()
+  const text = await preview.inputValue()
+  assert.match(text, /カード .*・ターン 1/)
+  assert.ok(text.endsWith(note + '（改訂）'))
+  assert.ok(!text.includes('Synthetic ignored detail'))
+  assert.equal(await preview.evaluate(field => field.readOnly), true)
   await figure(page, 'preview')
-  const [reservation] = await Promise.all([
-    page.waitForRequest(req => req.url().endsWith(endpoint) && req.postDataJSON().op === 'reserve'),
-    button('未送信の下書きに反映').click(),
+  const latest = '確認後に別タブで更新し、閉じた未送信の文'
+  await saveAndRestore(peer, peerEditor, latest)
+  await peer.close()
+  await page.bringToFront()
+  const before = (await call(page, list)).data
+  const original = await editor.innerText()
+  const [check] = await Promise.all([
+    page.waitForRequest(req => req.url().endsWith(endpoint) && req.postDataJSON().op === 'select'),
+    select.click(),
   ])
-  await item.filter({ hasText: '入力欄に配置済み' }).waitFor()
-  assert.equal((await call(page, reservation.postDataJSON())).status, 409)
-  assert.equal((await editor.locator('p').allTextContents()).join('\n'), preview)
-  await figure(page, 'unsent')
-  await button('一覧から除く').click()
-  await item.waitFor({ state: 'hidden' })
-  assert.equal((await editor.locator('p').allTextContents()).join('\n'), preview)
-  await button('新規メモ').click()
-  await pane.getByLabel('見出し').fill('本人のメモ')
-  await pane.getByLabel('保留する理由').fill('後で見る')
-  await pane.getByLabel('次に伝えたい内容').fill('見直し')
-  await button('保留を保存').click()
-  await button('却下').click()
-  await item.waitFor({ state: 'hidden' })
-  assert.equal((await editor.locator('p').allTextContents()).join('\n'), preview)
+  await pane.getByRole('status').filter({ hasText: '本文を選択しました' }).waitFor()
+  assert.equal(await preview.evaluate(field =>
+    document.activeElement === field && field.selectionStart === 0 && field.selectionEnd === field.value.length), true)
+  assert.equal(await editor.innerText(), original)
+  assert.equal((await call(page, check.postDataJSON())).status, 200)
+  for (const op of ['reserve', 'receipt']) {
+    assert.equal((await call(page, { ...check.postDataJSON(), op })).status, 409)
+  }
+  assert.deepEqual((await call(page, list)).data, before)
+  await figure(page, 'selected')
+  await page.reload()
+  const restored = await open(page, 'alpha')
+  await restored.editor.filter({ hasText: latest }).waitFor()
+  assert.equal((await restored.editor.innerText()).trim(), latest)
+  await restored.item.filter({ hasText: '保留中 · 内容 第2版' }).waitFor()
+
+  // A same-tab draft is also independent of the read-only selection.
+  await restored.button('本文を確認').click()
+  await restored.button('再確認して本文を選択').click()
+  await restored.pane.getByRole('status').filter({ hasText: '本文を選択しました' }).waitFor()
+  assert.equal((await restored.editor.innerText()).trim(), latest)
+  await restored.button('一覧に戻る').click()
+  await restored.button('却下').click()
+  await restored.item.waitFor({ state: 'hidden' })
+  await restored.button('新規メモ').click()
+  await restored.pane.getByLabel('見出し').fill('本人のメモ')
+  await restored.pane.getByLabel('保留する理由').fill('後で見る')
+  await restored.pane.getByLabel('次に伝えたい内容').fill('見直し')
+  await restored.button('保留を保存').click()
+  await restored.button('却下').click()
+  await restored.item.waitFor({ state: 'hidden' })
+  assert.equal((await restored.editor.innerText()).trim(), latest)
 }
 
 const home = await mkdtemp(join(tmpdir(), 'dsh-queue-'))
@@ -241,7 +288,7 @@ try {
   await launch(first)
   await stop()
   await launch(restarted)
-  console.log('PASS: DSH Web 0.3.0-rc.1, two synthetic sessions, Action Card, restart, stale edit, cancel, draft protection, duplicate reservation')
+  console.log('PASS: DSH Web 0.3.0-rc.1, two synthetic sessions, Action Card, restart, stale edit, cancel, two-tab draft protection, read-only selection, retired actions')
 } finally {
   await stop()
   await rm(home, { recursive: true, force: true })

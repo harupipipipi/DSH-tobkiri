@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useRef, useState } from 'react'
 
 const plugin = 'tobkiri-deferred-instructions'
 const title = () => '保留した指示'
-const labels = { pending: '保留中', later: '先送り', separate: '別作業のメモ', staged: '入力欄に配置済み', reserved: '反映未確認' }
+const labels = { pending: '保留中', later: '先送り', separate: '別作業のメモ', staged: '旧版：配置記録あり', reserved: '旧版：反映未確認' }
 const css = `
 .tqi{height:100%;min-width:0;box-sizing:border-box;overflow:auto;padding:14px;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
 .tqi p{margin:.45rem 0}.tqi small{display:block;opacity:.78}
@@ -18,27 +18,23 @@ const css = `
 async function post(body) {
   const response = await fetch('api/tobkiri-checkpoint/queue', {
     mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
-    method: 'POST', headers: { 'content-type': 'application/json', 'x-tobkiri-checkpoint': 'draft-1' },
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-tobkiri-checkpoint': 'selection-2' },
     body: JSON.stringify(body),
   })
   if (!response.ok) throw Error((await response.json()).error)
   return response.json()
 }
 
-// Never submit, replace an existing draft, switch Session, or stage inside a
-// different editor generation. Keep the binding and revision, not draft text.
+// Inspect only the session. A different tab may have a newer saved draft
+// even if the current tab's composer looks empty.
 function target(ctx, sessionId) {
   const binding = ctx.sessions.binding(sessionId)
   const row = ctx.sessions.list.getSnapshot().byId[sessionId]
-  if (!binding || !row?.retainedBy.mainView || row.running) return
+  if (!binding || !row?.retainedBy?.mainView || row.running) return
   const session = binding.session.getSnapshot()
   if (session.running || session.removed || session.subagent || session.openState !== 'open'
     || session.pendingSubmissions.length || session.awaitingFirstTurn) return
-  const input = ctx.conversation.input.for(binding.ctx)
-  const state = input.state.getSnapshot()
-  if (!input.canInsertReferences() || state.phase !== 'plain' || state.draft !== ''
-    || state.attachmentIds.length || state.occurrences.length || state.queue.length) return
-  return { binding, rev: state.draftRev, updatedAt: row.updatedAt }
+  return { binding, title: row.title, updatedAt: row.updatedAt }
 }
 
 function Panel({ ctx, sessionId, signal }) {
@@ -49,6 +45,7 @@ function Panel({ ctx, sessionId, signal }) {
   const [busy, setBusy] = useState(false)
   const [notice, tell] = useState('')
   const gate = useRef({})
+  const preview = useRef(null)
   useLayoutEffect(() => () => { gate.current = {} }, [])
   const live = active => gate.current === active && !signal.aborted
 
@@ -66,9 +63,8 @@ function Panel({ ctx, sessionId, signal }) {
           conflict: '保留の版・会話・候補が変わりました。一覧を更新し、もう一度確認してください。',
           busy: '処理と待機中の入力がなくなってから、もう一度確認してください。',
           full: '上限の64件です。不要な項目を却下してください。',
-          editor: '処理終了後、入力欄と添付を空にしてから確認してください。変更した下書きは上書きしません。',
         }[e.message]
-        tell(message || '結果を確認できません。重複を避けるため再実行せず、一覧と入力欄を確認してください。')
+        tell(message || '結果を確認できません。再実行せずに一覧を更新してください。旧版を使っていた場合は、すべてのタブを読み込み直してください。')
       }
     } finally {
       if (live(active)) { active.busy = false; setBusy(false) }
@@ -90,34 +86,30 @@ function Panel({ ctx, sessionId, signal }) {
   }
   const same = snapshot => {
     const now = target(ctx, sessionId)
-    return now && now.binding === snapshot.binding && now.rev === snapshot.rev && now.updatedAt === snapshot.updatedAt
+    return now && now.binding === snapshot.binding && now.title === snapshot.title && now.updatedAt === snapshot.updatedAt
   }
   function inspect(id) {
     run(async active => {
-      const editor = target(ctx, sessionId)
-      if (!editor) throw Error('editor')
+      const snapshot = target(ctx, sessionId)
+      if (!snapshot) throw Error('busy')
       const data = await request('review', { id })
       if (!live(active)) return
-      if (!same(editor) || data.generation !== store.generation) throw Error('conflict')
-      setReview({ ...data, id, editor })
+      if (!same(snapshot) || data.generation !== store.generation || data.version !== store.version) throw Error('conflict')
+      setReview({ ...data, id, snapshot })
     })
   }
-  function stage() {
+  function selectText() {
     run(async active => {
-      const { id, editor, prompt, stamp } = review
-      if (!same(editor)) throw Error('editor')
-      const saved = await request('reserve', { id, stamp })
+      const { id, snapshot, prompt, stamp, generation, version } = review
+      if (!same(snapshot)) throw Error('conflict')
+      const checked = await request('select', { id, stamp })
       if (!live(active)) return
-      setStore(saved)
-      setReview(undefined)
-      if (saved.prompt !== prompt) throw Error('conflict')
-      const placed = same(editor) === true && ctx.conversation.input.requestDraftInitialization(editor.binding, {
-        prompt, whenDraftExists: 'keep',
-      }) === 'applied'
-      const result = await request('receipt', { id, version: saved.version, stamp: saved.receiptStamp, placed })
-      if (!live(active)) return
-      setStore(result)
-      tell(placed ? '入力欄に置きました。未送信です。内容を確認し、送信するか自分で決めてください。' : '入力欄は変更せず保留に戻しました。')
+      const field = preview.current
+      if (!same(snapshot) || checked.generation !== generation || checked.version !== version
+        || checked.stamp !== stamp || checked.prompt !== prompt || field?.value !== prompt) throw Error('conflict')
+      field.focus()
+      field.select()
+      tell('本文を選択しました。コピーは手動です。入力欄と保留状態は変更していません。')
     })
   }
   function add(card) {
@@ -143,7 +135,7 @@ function Panel({ ctx, sessionId, signal }) {
   return <div className="tqi" role="region" aria-label={title()} onKeyDown={event => event.stopPropagation()}>
     <style>{css}</style>
     <strong>{targetName}</strong><small>対象：この会話のみ · {sessionId}</small>
-    <p>保留案はDSH ホストに平文で保存します。入力欄への反映は手動です。送信・新規実行・承認は行いません。</p>
+    <p>保留案は DSH ホストに平文で保存します。入力欄への書き込み・自動コピー・送信・新規実行・承認は行いません。</p>
     <div role="status">{notice}</div>
     {edit ? <section>
       <strong>{edit.existing ? '保留案を編集' : '新しい保留案'}</strong>
@@ -156,10 +148,9 @@ function Panel({ ctx, sessionId, signal }) {
       </select></label>
       {button('保留を保存', save, true)}{button('取り消す', reset)}
     </section> : review ? <section>
-      <strong>空の入力欄に置く内容</strong>
-      <pre>{review.prompt}</pre>
-      <small>一度だけ反映します。この時点では送信しません。</small>
-      {button('未送信の下書きに反映', stage, true)}{button('取り消す', reset)}
+      <label>手動コピー用の本文<textarea ref={preview} readOnly rows={6} value={review.prompt}/></label>
+      <small>選択前に会話と版を再確認します。必要なら自分でコピーし、貼り付け先と既存の下書きを確認してください。重複送信にはご注意ください。</small>
+      {button('再確認して本文を選択', selectText, true)}{button('一覧に戻る', reset)}
     </section> : cards ? <section>
       <strong>未決定カードの候補</strong>
       <small>タイトルと概要だけを参照します。カード自体は実行・承認しません。</small>
@@ -183,13 +174,13 @@ function Panel({ ctx, sessionId, signal }) {
           <p>{item.draft.reason}</p><pre>{item.draft.instruction}</pre>
           <small>{item.origin ? 'カード ' + item.origin.cardId + ' / ターン ' + item.origin.turn : '本人が記入'} · ID {item.id}</small>
           {item.phase === 'pending' && <>
-            {button('反映内容を確認', () => inspect(item.id), true)}
+            {button('本文を確認', () => inspect(item.id), true)}
             {button('編集', () => setEdit({ id: item.id, existing: true, draft: item.draft }))}
             {button('先送り', () => change('later', { id: item.id }))}
             {button('別作業のメモへ', () => change('separate', { id: item.id }))}
           </>}
           {(item.phase === 'later' || item.phase === 'separate') && button('保留に戻す', () => change('restore', { id: item.id }))}
-          {item.phase === 'reserved' && <p>入力欄を確認してください。重複防止のため再反映はできません。</p>}
+          {['staged', 'reserved'].includes(item.phase) && <p>旧版の記録です。入力欄と送信履歴を自分で照合してください。再反映はできません。</p>}
           {button(['staged', 'reserved'].includes(item.phase) ? '一覧から除く' : '却下', () => change('dismiss', { id: item.id }))}
         </article>)}
       </>}
@@ -199,7 +190,7 @@ function Panel({ ctx, sessionId, signal }) {
 
 export const inject = []
 export function apply(ctx) {
-  ctx.inject(['slots', 'sidebarRightTabs', 'sessions', 'conversation'], scope => {
+  ctx.inject(['slots', 'sidebarRightTabs', 'sessions'], scope => {
     function Body({ sessionId, useTabInfo, useAccess }) {
       const { tab } = useTabInfo()
       const allowed = useAccess('session/prompt')
@@ -212,7 +203,7 @@ export function apply(ctx) {
     scope.effect(() => scope.slots.inject(slot, () => scope.slots.register({ name: slot, key: plugin }, Body)))
     scope.effect(() => scope.sidebarRightTabs.register({
       id: plugin, kind: 'tobkiri-deferred-instructions', title, keepMounted: true,
-      guide: [{ id: 'open', order: 735, title, description: () => '追加の指示を保留し、確認後に下書きへ移します。' }],
+      guide: [{ id: 'open', order: 735, title, description: () => '追加の指示を保留し、確認後に手動コピー用の本文を選択します。' }],
     }))
   })
 }

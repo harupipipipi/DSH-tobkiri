@@ -8,7 +8,7 @@ async function read(request) {
   if (!/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/.test(host)
     || new URL(request.headers.get('origin')).host !== host
     || request.headers.get('content-type') !== 'application/json'
-    || request.headers.get('x-tobkiri-checkpoint') !== 'draft-1') throw Error()
+    || request.headers.get('x-tobkiri-checkpoint') !== 'selection-2') throw Error()
   let size = 0
   const chunks = []
   for await (const chunk of request.body) {

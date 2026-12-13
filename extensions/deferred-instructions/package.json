@@ -1,7 +1,7 @@
 {
   "name": "tobkiri-deferred-instructions",
   "version": "0.1.0",
-  "description": "Owner-reviewed, session-bound notes and an explicit unsent draft handoff",
+  "description": "Owner-reviewed, session-bound notes with read-only text selection for manual copying",
   "private": true,
   "type": "module",
   "license": "MIT",
