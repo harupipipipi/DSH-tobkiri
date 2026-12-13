@@ -14,9 +14,10 @@
 ## 比較条件
 
 - 同じ会話・同じ設定世代で、本人のテキスト入力が 1 件、推論なし、同じツール条件、同じ出力上限の 1 ステップ成功だけを扱います。入力は `(input / 2, input]`、出力は `(reference / 2, reference]` のトークン帯です。依頼内容を読んで分類することはしません。
+- [同じ user/message に含まれ得る別の入力](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/core/session/src/types.ts#L303-L310) が混在するターンは除外します。ただし、[ループ自身が追加する実行環境のスナップショット](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/core/agent-loop/src/agent.ts#L445-L459) は 1 件まで許容します。空白のみの応答は [最初のトークンの時刻があっても、表示できるテキストがない](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/llm/llm/src/assistant-stream.ts#L326-L364) ため対象外です。
 - 公式の [sessionStats](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/session/session-stats/src/projection.ts#L124-L159) の合計は失敗・再試行を含み得ます。代わりに、同じ時刻の定義を使い、[実行中の要求](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/llm/llm/src/index.ts#L66-L78)とアダプターの確認、[記録確定後のイベント](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/core/session/src/index.ts#L62-L75)を突き合わせます。中断・再試行・ツール呼出し・キャッシュ利用・再生・応答モデル不一致・根拠不足は除外します。
 - 許可済みの直結先で、現在の登録・利用可否・必要能力・文脈長・出力上限・見積もりを満たすものだけが適格です。入力と出力の上限にそれぞれ整数単価（nUSD/token）を掛け、合計を µUSD に切り上げます。単価のないルートは対象外です。
-- 直近 15 分に現モデルを含む 2 候補以上、各 3 件以上が必要です。各回の `初回までの時間 + 生成時間 × reference / 出力トークン数` の中央値を比べ、1 位が 2 位より 10% 以上短いときだけ参考候補を示します。モデルごとのトークンの違いや混雑で順位は変わり得ます。
+- 計測開始後、直近 15 分の中にステップ開始と応答確定の両方が収まる実測が、現モデルを含む 2 候補以上、各 3 件以上必要です。時刻が逆行したターンは、[圧縮された応答中の負の時間差](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/llm/llm/src/assistant-stream.ts#L93-L125) も含めて除外します。各回の `初回までの時間 + 生成時間 × reference / 出力トークン数` の中央値を比べ、1 位が 2 位より 10% 以上短いときだけ参考候補を示します。モデルごとのトークンの違いや混雑で順位は変わり得ます。
 - 有効化は最大 16 会話、各会話の直近 128 件まで。会話 ID の下に、公開モデル識別子、世代記号、時刻、所要時間、出力数だけを結び付けます。進行判定も揮発性で、本文・応答・秘密値・認証情報を集計に保存しません。セッション破棄、登録・設定変更、無効化、再起動または 1 時間経過で破棄します。
 
 ## ホスト側の接続契約

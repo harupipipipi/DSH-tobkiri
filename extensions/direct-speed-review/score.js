@@ -61,7 +61,8 @@ export function review({ plan: p, samples, now, current, providers, ceiling }) {
       Number.isSafeInteger(s.at) && s.at >= 0 && s.at <= now &&
       positive(s.first, windowMs) && positive(s.decode, windowMs) &&
       positive(s.tokens, p.reference) && s.tokens > p.reference / 2)
-    const rows = measured.filter(s => now - s.at <= windowMs)
+    // "Recent" covers the complete measured step, not just its settlement.
+    const rows = measured.filter(s => now - s.at + s.first + s.decode <= windowMs)
     const count = rows.length
     const last = measured.length ? '・最新 ' + new Date(Math.max(...measured.map(s => s.at))).toISOString() +
       (count ? '' : '（期限外）') : '・同条件の計測なし'
@@ -83,7 +84,7 @@ export function review({ plan: p, samples, now, current, providers, ceiling }) {
   }
   return [headline, '許可済み直結のみ。文章・思考なし・ツール' + (p.tools ? '対応' : 'なし') +
     '。入力上限 ' + p.input + '、出力上限 ' + p.output + ' token、1回の概算枠 ' + budget + ' µUSD。',
-    '直近15分、各3件以上。' + p.reference + ' token 相当までの推定時間の中央値（初回・生成速度も中央値）。',
+    '直近15分内に開始・完了した各3件以上。' + p.reference + ' token 相当までの推定時間の中央値（初回・生成速度も中央値）。',
     ...ready.map(r => (r === baseline ? '現在：' : '') + r.line),
     ...excluded, '速度や請求額を保証しません。切替・送信はせず、実際の選択は通常のモデル欄で行ってください。'].join('\n')
 }

@@ -4,13 +4,19 @@ import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { installSpeedReview } from '../index.js'
 import { comparable, review, windowMs } from '../score.js'
 
+let clock
+test.beforeEach(t => {
+  clock = Date.UTC(2026, 0, 1)
+  t.mock.method(Date, 'now', () => clock)
+})
+
 const provider = 'local-synthetic'
 const route = model => ({
   model, provider, allowed: true, direct: true, available: true, tools: true, text: true,
   noReasoning: true, context: 8192, maxOutput: 512, inputNanoUSD: 100, outputNanoUSD: 1000,
 })
 const setup = () => ({
-  revision: Symbol(), validUntil: Date.now() + 60_000, input: 4096, reference: 128, output: 256,
+  revision: Symbol(), validUntil: Date.now() + 600_000, input: 4096, reference: 128, output: 256,
   tools: true, budgetMicroUSD: 1000, routes: [route('regular'), route('alternative')],
 })
 const regular = route('regular')
@@ -89,13 +95,15 @@ function scenario() {
   const forbidden = () => { inspected++; throw Error('not metadata') }
   function sample(model, opt = {}) {
     const sessionId = opt.sessionId ?? 'a'
-    const end = Date.now() - 100
+    clock += model === 'regular' ? 600 : 250
+    const end = Date.now() - (opt.backdate ?? 0)
     const start = end - (model === 'regular' ? 600 : 250)
     const frame = { turn: ++turn, step: 1 }
     const send = (type, data, time = end) => hooks['session/event']({ id: sessionId }, { type, data, time })
     send('turn/start', frame, start)
     send('step/start', frame, start)
-    send('user/message', { source: { kind: 'user' }, get content() { return forbidden() } }, start)
+    send('user/message', { source: { kind: 'user' }, get content() { return forbidden() } }, start + (opt.inputDelay ?? 0))
+    if (opt.additional) send('user/message', { source: opt.additional, get content() { return forbidden() } }, start)
     const signal = new AbortController().signal
     const o = { provider, model, sessionId, signal, tools: [{}], maxTokens: 256,
       get messages() { return forbidden() }, ...opt.request }
@@ -114,10 +122,11 @@ function scenario() {
       { type: 'chunk', time: end, chunk: { type: 'usage', usage: opt.wireUsage ?? usage } },
       { type: 'chunk', time: end, chunk: { type: 'finish', reason: { kind: opt.finish ?? 'stop' } } },
     ]
+    opt.adjust?.(stream, start, end)
     send('assistant/message', { ...frame, message: {
       source: { kind: 'model', provider, model: opt.source ?? model }, get content() { return forbidden() } },
       stream, usage: opt.noUsage ? undefined : usage, interrupted: opt.interrupted })
-    send('step/end', frame)
+    send('step/end', frame, end + (opt.closeOffset ?? 0))
     if (opt.extra) send('step/start', { ...frame, step: 2 })
     send('turn/end', { turn, reason: { kind: opt.result ?? 'completed' } })
     assert.equal(inspected, 0)
@@ -205,4 +214,95 @@ test('missing owner facts and policy errors cannot trigger dispatch or disturb a
   assert.doesNotMatch(f.ask('on'), /private owner diagnostic/)
   assert.equal(f.calls.selections, 0)
   f.cleanup()
+})
+
+function missingOne() {
+  const f = scenario()
+  f.ask('on')
+  for (let i = 0; i < 3; i++) f.sample('regular')
+  for (let i = 0; i < 2; i++) f.sample('alternative')
+  return f
+}
+
+test('only a direct user turn counts, not a mixed injection; normal loop context is not a second user', () => {
+  const f = missingOne()
+  for (const additional of [{ kind: 'goal', round: 1 }, { kind: 'unknown' }, { kind: 'user' }]) {
+    f.sample('alternative', { additional })
+    assert.match(f.ask(), /alternative：直近 2\/3 件/)
+  }
+  f.sample('alternative', { additional: { kind: 'runtime-context', form: 'snapshot' } })
+  assert.match(f.ask(), faster)
+  assert.equal(f.calls.selections, 0)
+  f.cleanup()
+})
+
+test('a non-empty whitespace token is not a successful visible text answer', () => {
+  const f = missingOne()
+  f.sample('alternative', { adjust: rows => { rows[0].texts = [' \t\n'] } })
+  assert.match(f.ask(), /alternative：直近 2\/3 件/)
+  f.sample('alternative', { adjust: rows => { rows[0].texts = ['', 'OK']; rows[0].dt = [1] } })
+  assert.match(f.ask(), faster)
+  f.cleanup()
+})
+
+test('clock reversals inside packed deltas, boundary events and future stream members are excluded', () => {
+  const f = missingOne()
+  for (const opt of [
+    { adjust: rows => { rows[0].texts.push('OK'); rows[0].dt = [-1] } },
+    { adjust: rows => { rows[1].time = rows[0].time0 - 1 } },
+    { adjust: rows => { rows[2].time++ } },
+    { closeOffset: -1 }, { closeOffset: 1 }, { inputDelay: 101 },
+  ]) {
+    f.sample('alternative', opt)
+    assert.match(f.ask(), /alternative：直近 2\/3 件/)
+  }
+  f.sample('alternative')
+  assert.match(f.ask(), faster)
+  f.cleanup()
+})
+
+test('only measurements started after opt-in count', () => {
+  const f = missingOne()
+  f.sample('alternative', { backdate: 10_000 })
+  assert.match(f.ask(), /alternative：直近 2\/3 件/)
+  f.sample('alternative')
+  assert.match(f.ask(), faster)
+  f.cleanup()
+})
+
+test('measurements cannot outlive opt-in even if timer callbacks are delayed', () => {
+  const g = scenario()
+  g.plan.validUntil = clock + 7_200_000
+  g.ask('on')
+  clock += 3_600_000
+  g.both()
+  assert.match(g.ask(), /計測が無効/)
+  assert.equal(g.calls.listings, 0)
+  assert.equal(g.calls.selections, 0)
+  g.cleanup()
+})
+
+test('the whole measurement must fit in the recent window, not just the end timestamp', () => {
+  const boundary = (a, offset) => {
+    const s = a.samples[3]
+    s.at = a.now - windowMs + s.first + s.decode + offset
+  }
+  assert.match(run({ alter: a => boundary(a, -1) }), /alternative：直近 2\/3 件/)
+  assert.match(run({ alter: a => boundary(a, 0) }), faster)
+})
+
+test('missing cost evidence cannot be priced as free, revoked identities do not appear, a lone outlier cannot win', () => {
+  for (const value of [undefined, null, NaN, 0.01]) {
+    const text = run({ alter: a => { a.plan.routes[0].outputNanoUSD = value } })
+    assert.match(text, notRanked)
+    assert.match(text, /regular：単価不明/)
+    assert.match(text, /速度や請求額を保証しません/)
+  }
+  const denied = run({ alter: a => { a.plan.routes[0].allowed = false } })
+  assert.match(denied, notRanked)
+  assert.doesNotMatch(denied, /regular/)
+  assert.match(run({ alter: a => {
+    a.samples[3].decode = 1
+    a.samples[4].decode = a.samples[5].decode = 2000
+  } }), /現モデルが最短/)
 })
