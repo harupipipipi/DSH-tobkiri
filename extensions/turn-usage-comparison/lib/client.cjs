@@ -140,8 +140,8 @@
           h('small', null, '通常終了や結果記録は成功・達成の証拠ではありません。中断の補完、終了未記録、時計の逆行は経過不明です。'));
       }
       function install(ctx) {
-        const rpc = ctx.remote[namespace], resets = new Set();
-        ctx.on('connection/reset', () => { for (const reset of resets) reset(); });
+        const rpc = ctx.remote[namespace], connection = ctx.connection.generation;
+        const getConnectionId = () => connection.getSnapshot()?.id;
         function Page({ sessionId, signal }) {
           const binding = ctx.sessions.binding(sessionId);
           const [range, select] = React.useState(null), [from, setFrom] = React.useState(''), [to, setTo] = React.useState('');
@@ -155,10 +155,17 @@
             select(old => old ? { stale: true } : null);
             setFrom(''); setTo(''); show(null);
           }, []);
+          // The official store withdraws the generation at loss, not just at the next ready.
+          const subscribeConnection = React.useCallback(notify => connection.subscribe(() => {
+            reset();
+            notify();
+          }), [reset]);
+          const connectionId = React.useSyncExternalStore(subscribeConnection, getConnectionId);
+          const connected = connectionId !== undefined;
+          const sameConnection = () => connected && getConnectionId() === connectionId;
           React.useEffect(() => {
-            resets.add(reset);
             const unsubscribe = binding?.eventSource.subscribe(reset);
-            return () => { generation.current++; reading.current = false; resets.delete(reset); unsubscribe?.(); };
+            return () => { generation.current++; reading.current = false; unsubscribe?.(); };
           }, [binding, reset]);
 
           function scope() {
@@ -167,10 +174,12 @@
             return available(binding.eventSource.getSnapshot().entries);
           }
           function choose() {
+            if (!sameConnection() || signal.aborted) return;
             reset();
-            try { select(scope()); } catch { select({ stale: true }); }
+            try { select({ ...scope(), connectionId }); } catch { select({ stale: true }); }
           }
-          const choices = range?.choices ?? [];
+          const currentRange = connected && range?.connectionId === connectionId ? range : null;
+          const choices = currentRange?.choices ?? [];
           const start = from === '' ? null : choices[Number(from)];
           const end = to === '' ? null : choices[Number(to)];
           const limits = Object.fromEntries(dims.map(k => [k, values[k] === '' ? 0
@@ -178,22 +187,22 @@
           const tooLarge = start && end && (end.last - start.first >= maxEvents || end.turn - start.turn >= maxTurns);
           const ok = start && end && start.first <= end.last && !tooLarge && thresholds(limits);
           async function read() {
-            if (reading.current || !ok || signal.aborted) return;
+            if (reading.current || !ok || signal.aborted || !sameConnection()) return;
             const epoch = ++generation.current;
             reading.current = true;
             setBusy(true);
             show(null);
             try {
-              if (scope().cursor !== range.cursor) throw Error();
-              const reply = await rpc.read(sessionId, start.first, end.last, range.cursor, limits);
-              if (signal.aborted || epoch !== generation.current) return;
+              if (scope().cursor !== currentRange.cursor) throw Error();
+              const reply = await rpc.read(sessionId, start.first, end.last, currentRange.cursor, limits);
+              if (signal.aborted || epoch !== generation.current || !sameConnection()) return;
               const r = reply.value;
-              if (!reply.ok || !valid(r) || scope().cursor !== range.cursor) throw Error();
+              if (!reply.ok || !valid(r) || scope().cursor !== currentRange.cursor) throw Error();
               if (r.kind === 'ready' && (r.rows[0].first !== start.first || r.rows[0].turn !== start.turn
                 || r.rows.at(-1).last !== end.last || r.rows.at(-1).turn !== end.turn
                 || dims.some(k => limits[k] !== r.limits[k]))) throw Error();
               show(r);
-            } catch { if (!signal.aborted && epoch === generation.current) show({ kind: 'unknown' }); }
+            } catch { if (!signal.aborted && epoch === generation.current && sameConnection()) show({ kind: 'unknown' }); }
             finally { if (epoch === generation.current) { reading.current = false; setBusy(false); } }
           }
           function picker(label, value, set, first) {
@@ -207,9 +216,10 @@
             h('style', null, css), h('h2', null, title),
             h('p', null, 'この会話で選んだ連続ターンのみ。比較の目安は予算の設定・実行の停止には使いません。'),
             h('small', null, '子・別ルート・内部再試行や実行中の消費は不明です。実際の並列数、送信数、料金は算出しません。'),
-            h('button', { type: 'button', disabled: busy || !binding, onClick: choose }, '表示中の履歴から選ぶ'),
-            range?.stale && h('p', { role: 'status' }, '履歴か接続が変わりました。選び直してください。'),
-            range?.choices && !choices.length && h('p', { role: 'status' }, '読み込まれた履歴に開始記録がありません。'),
+            h('button', { type: 'button', disabled: busy || !binding || !connected, onClick: choose }, '表示中の履歴から選ぶ'),
+            (!connected || (range && !currentRange)) && h('p', { role: 'status' }, connected
+              ? '履歴か接続が変わりました。選び直してください。' : '接続を確認できません。復旧後に履歴を選び直してください。'),
+            currentRange && !choices.length && h('p', { role: 'status' }, '読み込まれた履歴に開始記録がありません。'),
             choices.length > 0 && h('fieldset', { disabled: busy },
               h('legend', null, '比較範囲'),
               picker('開始ターン', from, setFrom, true), picker('終了ターン', to, setTo, false),
@@ -220,7 +230,7 @@
               h('small', null, '空欄は比較しません。目安は保存しません。最大32ターン、4,096件の記録まで。'),
               tooLarge && h('p', null, '比較範囲を短くしてください。'),
               h('button', { type: 'button', disabled: !ok || busy, onClick: read }, busy ? '照合中…' : '選択した範囲を比較')),
-            report && h(Report, { r: report }));
+            currentRange && report && h(Report, { r: report }));
         }
         function Body({ useTabInfo, sessionId }) {
           const { tab } = useTabInfo();
@@ -237,7 +247,7 @@
       return { inject: ['remote'], async apply(ctx) {
         if (!ctx.remote.$host.isLoopback) return;
         await ctx.remote.$mount(wire);
-        ctx.inject(['remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sidebarRightTabs', 'sessions'], install);
+        ctx.inject(['connection', 'remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sidebarRightTabs', 'sessions'], install);
       } };
     },
   });

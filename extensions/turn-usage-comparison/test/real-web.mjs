@@ -26,7 +26,8 @@ const env = {
   npm_config_registry: 'http://127.0.0.1:1', npm_config_offline: 'true',
   npm_config_ignore_scripts: 'true', PNPM_DISABLE_SELF_UPDATE_CHECK: 'true', CI: '1',
 };
-let browser, child, external = 0;
+let browser, child, external = 0, pauseReady;
+const sockets = [];
 const errors = [];
 
 const calls = [];
@@ -69,6 +70,7 @@ async function seed(id) {
 }
 
 async function start() {
+  sockets.length = 0;
   child = spawn(process.execPath, [cli, 'web', '--host', '127.0.0.1', '--port', '0', '--no-open'],
     { env, cwd: work, stdio: ['ignore', 'pipe', 'pipe'] });
   // Never print or persist the temporary launch URL.
@@ -113,8 +115,30 @@ async function start() {
     });
     await page.routeWebSocket('**/*', socket => {
       const target = new URL(socket.url());
-      if (target.protocol === 'ws:' && target.host === host) socket.connectToServer();
-      else { external++; socket.close(); }
+      if (target.protocol !== 'ws:' || target.host !== host) { external++; socket.close(); return; }
+      sockets.push(socket);
+      const server = socket.connectToServer();
+      let pending;
+      server.onMessage(data => {
+        if (pending) { pending.push(data); return; }
+        if (pauseReady) {
+          let frame;
+          try { frame = JSON.parse(data); } catch {}
+          const ready = [frame, frame?.item, frame?.value, frame?.data, frame?.payload, frame?.value?.data]
+            .some(item => item?.type === 'ready' && typeof item.clientId === 'string');
+          if (ready) {
+            const gate = pauseReady;
+            pending = [data];
+            gate.arrived.resolve();
+            void gate.release.promise.then(() => {
+              for (const message of pending) socket.send(message);
+              pending = undefined;
+            });
+            return;
+          }
+        }
+        socket.send(data);
+      });
     });
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     // The shell mounts an empty composer before initial Workspace restoration.
@@ -200,6 +224,28 @@ async function check() {
     assert(other.text.includes('ターン 3：出力トークン上限の記録') && !other.text.includes('取消（ユーザー）'));
     assert.equal(other.report.marks.tools, null);
     assert.equal(other.report.rows[0].tokens, 899);
+
+    // Delay only the authentic new ready event; keep the same tab and Host.
+    if (i === 1) {
+      const before = calls.length, origin = await page.evaluate(() => performance.timeOrigin);
+      const gate = pauseReady = { arrived: Promise.withResolvers(), release: Promise.withResolvers() };
+      try {
+        assert(sockets.length);
+        for (const socket of sockets.splice(0)) await socket.close({ code: 1012, reason: 'fixture reconnect' }).catch(() => {});
+        await Promise.race([gate.arrived.promise, wait(12000, undefined, { ref: false }).then(() => { throw Error('No replacement ready'); })]);
+        await pane().getByText('接続を確認できません。復旧後に履歴を選び直してください。', { exact: true }).waitFor();
+        assert.equal(await pane().locator('article,fieldset').count(), 0);
+        assert(await button().isDisabled());
+        assert.equal(calls.length, before);
+      } finally {
+        pauseReady = undefined;
+        gate.release.resolve();
+      }
+      await pane().getByText('履歴か接続が変わりました。選び直してください。', { exact: true }).waitFor();
+      assert.equal(await pane().locator('article,fieldset').count(), 0);
+      assert.equal(await page.evaluate(() => performance.timeOrigin), origin);
+      assert.equal(calls.length, before);
+    }
     console.log('PASS boot ' + i + ': current selected scope only, multi-turn first crossings vs native cancellation, retry and overlapping requests');
     await open(roots[1]);
     const interrupted = await run(0, 0);
