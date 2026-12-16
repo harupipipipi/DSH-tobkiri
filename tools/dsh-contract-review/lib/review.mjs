@@ -128,8 +128,9 @@ function propose(snapshot, collisionId, claims, preferred, before) {
 export function review(bytes, pick) {
   const snapshot = parse(bytes);
   const { inputSha256, layers } = snapshot;
-  requireThat(engine.boot === runtime && engine.theme === runtime && engine.include === '1.2.0' && engine.semver === '7.8.6' &&
-    engine.schema === '3.20.0' && snapshot.runtime === runtime, 'runtime-mismatch');
+  // Use the exact published dependency set resolved by the confirmed rc.1 distribution.
+  requireThat(engine.boot === runtime && engine.theme === runtime && engine.include === '1.2.1' && engine.semver === '7.8.6' &&
+    engine.schema === '3.20.1' && snapshot.runtime === runtime, 'runtime-mismatch');
   const sources = layers.map(x => ({ ...x.source, requiresDsh: x.manifest.engines?.dsh ?? null }));
   const { failures, dependencies } = diagnose(layers);
   const report = {

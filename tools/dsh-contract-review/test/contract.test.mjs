@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { review } from '../lib/review.mjs';
-import { Refusal, sha } from '../lib/input.mjs';
+import { Refusal, digest, sha, target } from '../lib/input.mjs';
 
 const fixture = (name = 'appearance') => JSON.parse(readFileSync(new URL('../examples/' + name + '.json', import.meta.url)));
 const bytes = data => Buffer.from(JSON.stringify(data, null, 2) + '\n');
@@ -302,4 +302,38 @@ test('CLI: explicit selection, cancellation and refusal never create files or ex
     assert.equal(call('{"private-path":"DUMMY"}', [], 2).status, 'refused');
     assert.deepEqual(readdirSync(cwd), []);
   } finally { rmdirSync(cwd); }
+});
+
+test('the confirmed rc.1 npm dependency tuple is exact and prior dependency receipts expire', () => {
+  const raw = fixture('disagreement');
+  const input = bytes(raw);
+  const report = review(input);
+  const { dependencies } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.deepEqual(report.engine, {
+    format: 'dsh-display-plan/2', boot: '0.3.0-rc.1', theme: '0.3.0-rc.1',
+    include: '1.2.1', schema: '3.20.1', semver: '7.8.6',
+  });
+  assert.deepEqual(Object.values(dependencies), [
+    report.engine.boot, report.engine.theme, report.engine.include, report.engine.schema, report.engine.semver,
+  ]);
+  const proposal = report.proposals[0];
+  const oldEngine = { ...report.engine, include: '1.2.0', schema: '3.20.0' };
+  const oldCollision = digest({ engine: oldEngine, contract: report.contract,
+    layers: report.sources.map(s => s.declarationSha256), claims: report.claims });
+  const { config } = proposal.bundle;
+  const name = 'tobkiri-review-' + digest([oldCollision, config]).slice(0, 16);
+  const manifest = { name, version: '0.0.1', private: true, engines: { dsh: raw.runtime },
+    peerDependencies: proposal.bundle.peers, dsh: { manifestVersion: 1, bundle: { patch: 'cordis.patch.yml' } } };
+  const patch = [{ id: 'ui-theme', name: target, config }];
+  const bundle = { ...proposal.bundle, id: name, declarationSha256: digest({ manifest, patch }) };
+  const oldId = digest({ engine: oldEngine, inputSha256: report.inputSha256, collisionId: oldCollision,
+    bundle, steps: proposal.steps, after: proposal.after });
+  assert.notEqual(oldId, proposal.reviewId);
+  refusal(() => review(input, oldId), 'stale-or-unknown-option');
+  const selected = review(input, proposal.reviewId);
+  assert.equal(selected.status, 'selected-for-review-only');
+  assert.equal(selected.approved, false);
+  assert.equal(selected.applied, false);
+  raw.runtime = '0.3.0-rc.3';
+  refusal(() => review(bytes(raw)), 'runtime-mismatch');
 });
