@@ -1,0 +1,60 @@
+{
+  "format": "dsh-display-review/1",
+  "runtime": "0.3.0-rc.1",
+  "layers": [
+    {
+      "manifest": {
+        "name": "display-day",
+        "version": "1.0.0",
+        "engines": {
+          "dsh": ">=0.3.0-rc.1"
+        },
+        "peerDependencies": {
+          "@deepseek-ai/dsh-client-ui-theme": "0.3.0-rc.1"
+        },
+        "dsh": {
+          "manifestVersion": 1,
+          "bundle": {
+            "patch": "cordis.patch.yml"
+          }
+        }
+      },
+      "patch": [
+        {
+          "id": "ui-theme",
+          "config": {
+            "preference": "light",
+            "fontSize": 17
+          }
+        }
+      ]
+    },
+    {
+      "manifest": {
+        "name": "display-night",
+        "version": "1.1.0",
+        "engines": {
+          "dsh": ">=0.3.0-rc.1"
+        },
+        "peerDependencies": {
+          "display-day": "^1.0.0"
+        },
+        "dsh": {
+          "manifestVersion": 1,
+          "bundle": {
+            "patch": "cordis.patch.yml"
+          }
+        }
+      },
+      "patch": [
+        {
+          "id": "ui-theme",
+          "config": {
+            "preference": "dark",
+            "codeFontSize": 14
+          }
+        }
+      ]
+    }
+  ]
+}
