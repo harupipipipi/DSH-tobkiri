@@ -55,7 +55,8 @@ window.__ModuleLoader__.load({
       let lastSession;
       let lastBrowseKey;
       const saved = new Map();
-      const activeRow = () => rows.find(row => row.node.contains(document.activeElement));
+      // Focusing a native child control must not move the row Tab stop.
+      const activeRow = () => rows.find(row => row.node === document.activeElement);
       function remember(row) {
         const node = row.node;
         const before = fields.map(f => [f, node.getAttribute(f)]);

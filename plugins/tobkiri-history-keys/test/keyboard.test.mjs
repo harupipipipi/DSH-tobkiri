@@ -154,3 +154,38 @@ test('official DSH Web: keyboard, AX, input and pointer behavior in the existing
   await current(session('alpha'))
   await focus(editor)
 })
+
+test('native child focus keeps the selected history row Tab stop', { timeout: 80000 }, async t => {
+  const page = await web(t)
+  const tree = page.locator('[data-sidebar-list-area]').getByRole('tree')
+  const row = id => tree.locator('[data-row-key="session:fixture-41-' + id + '"]')
+  const selected = row('alpha')
+  const sibling = row('beta')
+  await row('epsilon').waitFor()
+  if (!await selected.isVisible()) {
+    const workspace = tree.locator('[data-row-key^="workspace:"]')
+      .filter({ hasText: 'working' }).first()
+    await workspace.waitFor()
+    if (await workspace.getAttribute('aria-expanded') === 'false') await workspace.click()
+  }
+  await selected.click()
+  const target = selected.and(page.locator('[aria-selected="true"][tabindex="0"]'))
+  await target.waitFor()
+
+  await sibling.hover()
+  const nativeAction = sibling.getByRole('button', { name: /セッション操作$/ })
+  assert.ok(await nativeAction.isEnabled())
+  await nativeAction.focus()
+  await nativeAction.and(page.locator(':focus')).waitFor()
+  assert.equal(await selected.getAttribute('tabindex'), '0')
+  assert.equal(await sibling.getAttribute('tabindex'), '-1')
+
+  await page.locator('[data-sidebar-workspace-header]').getByRole('button', {
+    name: 'ワークスペースを追加', exact: true,
+  }).focus()
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.press('Tab')
+    if (await target.and(page.locator(':focus')).count()) return
+  }
+  assert.fail('Native child controls must not remove the selected row from the Tab sequence')
+})
