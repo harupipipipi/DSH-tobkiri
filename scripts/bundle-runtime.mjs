@@ -1,5 +1,5 @@
-// Stage what ships beside the app: the two bootstrap scripts and the dsh client
-// plugin, and nothing else.
+// Stage what ships beside the app: the two bootstrap scripts, the dsh client
+// plugin and the watchdog plugin, and nothing else.
 //
 // Neither Node nor dsh is shipped. The machine's Nodes are listed, the user
 // picks one, and then comes `npm install -g @deepseek-ai/dsh` — all of it in
@@ -84,6 +84,18 @@ for (const file of ['package.json', 'icon.svg', 'cordis.patch.yml', 'LICENSE']) 
   copyFileSync(join(root, 'plugin', file), join(staged, file));
 }
 console.log('[bundle] staged plugin/');
+
+// The watchdog plugin, the same way and for the same reasons: hand-written
+// JavaScript, no build step, staged as `resources/watchdog` so the preset's
+// `bundled:watchdog` spec finds it. What goes in is its own `files` list.
+const watchdog = join(resources, 'watchdog');
+rmSync(watchdog, { recursive: true, force: true });
+mkdirSync(watchdog, { recursive: true });
+cpSync(join(root, 'watchdog', 'lib'), join(watchdog, 'lib'), { recursive: true });
+for (const file of ['package.json', 'icon.svg', 'cordis.patch.yml', 'README.md', 'LICENSE']) {
+  copyFileSync(join(root, 'watchdog', file), join(watchdog, file));
+}
+console.log('[bundle] staged watchdog/');
 
 // The home-screen icon, flattened out of the app icon. Every platform, unlike
 // the installer art below: what reads it is the phone gateway, which runs

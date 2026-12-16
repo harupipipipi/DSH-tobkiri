@@ -10,6 +10,8 @@ Tobkiri’s desktop client opens a local DeepSeek Harness session in a Tauri win
 
 The desktop client inherited from MochiNek0 displays `dsh web` in the system WebView. DSH handles conversations, model settings, and tool execution. Plugins that support the DSH `web` profile can extend the sidebar and render custom tool results in a conversation.
 
+The app ships a **watchdog** plugin ([`watchdog/`](watchdog/README.md), documented in Japanese). It remembers what you scolded or corrected the agent for, checks every finished task for the same mistake, and when it finds one, sends your original correction back to the agent word for word. Install it from the plugin panel.
+
 ## Planned for Tobkiri
 
 - **Plugin interfaces and workflows** — A research plugin could show results on a board and pass the user’s selection to the next step.

@@ -1,0 +1,18 @@
+# The watchdog as one more row on the host. It needs `agents` and `llm`, and
+# waits for them a scope down rather than in the row (see lib/index.js), so a
+# profile that lacks either loads without it instead of failing to boot.
+#
+# Every option has a default; the ones worth knowing are listed here so they
+# can be changed in the profile without reading the source. See README.md.
+- insert:
+    - id: tobkiri-watchdog
+      name: 'dsh-tobkiri-watchdog'
+      config:
+        # verbatim: send the user's own correction unchanged.
+        # annotated: add a header and the evidence the reviewer found.
+        format: verbatim
+        # Automatic corrections in a row before it waits for the user.
+        maxAutoPrompts: 2
+        # keywords: only messages that look like a correction cost a model call.
+        # all: every message the user types is checked.
+        learnFilter: keywords

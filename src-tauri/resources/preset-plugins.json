@@ -44,6 +44,17 @@
     "url": "https://github.com/MochiNek0/dsh-desktop"
   },
   {
+    "id": "dsh-tobkiri-watchdog",
+    "package": "dsh-tobkiri-watchdog",
+    "spec": "bundled:watchdog",
+    "section": "authored",
+    "name": "监视代理",
+    "nameEn": "Watchdog",
+    "description": "记住你批评或纠正过 agent 的地方；之后每轮任务结束时检查它有没有再犯同样的错，再犯就把你当初的那句话原样自动发回给它。判断用当前会话的模型，纠正记录存在 $DSH_HOME/tobkiri-watchdog/lessons.json，可以手动编辑。随应用发货，不联网安装。",
+    "descriptionEn": "Remembers what you scolded or corrected the agent for. After every finished task it checks whether the agent made the same mistake again, and if it did, sends your original words back to it automatically. Judgements use the session's own model; the lessons live in $DSH_HOME/tobkiri-watchdog/lessons.json and can be edited by hand. Ships inside this app; installing it downloads nothing.",
+    "url": "https://github.com/harupipipipi/DSH-tobkiri"
+  },
+  {
     "id": "dsh-vendor-login",
     "package": "dsh-vendor-login",
     "spec": "dsh-vendor-login",

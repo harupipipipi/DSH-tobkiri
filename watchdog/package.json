@@ -1,0 +1,35 @@
+{
+  "name": "dsh-tobkiri-watchdog",
+  "version": "0.1.0",
+  "description": "A monitor agent for dsh: remembers what the user corrected the agent for, checks every finished turn for the same mistake, and sends the same correction again when it finds one.",
+  "icon": "./icon.svg",
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node test/core.test.mjs && node test/store.test.mjs && node test/index.test.mjs"
+  },
+  "engines": {
+    "dsh": ">=0.2.0-rc.2"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.2"
+  }
+}

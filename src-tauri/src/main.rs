@@ -1398,6 +1398,11 @@ fn boot(app: tauri::AppHandle, window: WebviewWindow, session: Session) {
         // actually asks for does it.
         let adoption_failed = window_is_visible(&app) && plugins::adopt(&app, &report);
 
+        // The other plugins that ship inside the app — the watchdog — get their
+        // staged copies refreshed too, so an app update reaches them. Local
+        // files only; see [`plugins::refresh_bundled`].
+        plugins::refresh_bundled(&app);
+
         // Once, on the launch that first has a dsh to add plugins to — and once
         // more for an install that predates the panel existing. It is shown
         // before the server starts rather than after, because installing a

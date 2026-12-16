@@ -1800,6 +1800,37 @@ pub fn signalling(app: &AppHandle) -> bool {
     installed_in(&manifest).contains(SIGNAL) && bundles_in(&manifest).iter().any(|on| on == SIGNAL)
 }
 
+/// Keep the staged copy of every *other* installed plugin that ships inside the
+/// app current — today that is the watchdog (`watchdog/`). [`SIGNAL`]'s copy is
+/// refreshed by [`adopt`], which also re-links it.
+///
+/// Same reason as there: the profile links the copy under `$DSH_HOME`, not this
+/// app's resources, so an app update that changes the plugin's files only
+/// reaches dsh if something copies them over. A plugin the user has not
+/// installed is left alone — staging is what an install does, not a launch.
+///
+/// Local files only, no network, so it runs on every launch, login-item ones
+/// included. Called on the boot thread before `dsh web` starts, so nothing is
+/// reading the files while they are swapped. Best effort, like [`adopt`]'s: a
+/// failed copy leaves yesterday's in place, which still works.
+pub fn refresh_bundled(app: &AppHandle) {
+    let installed = installed_in(&profile_manifest(app));
+    for preset in presets(app) {
+        if preset.id == SIGNAL || !installed.contains(&preset.package) {
+            continue;
+        }
+        let Some(name) = preset.spec.strip_prefix(BUNDLED) else {
+            continue;
+        };
+        if let Err(why) = stage_bundled(app, name) {
+            eprintln!(
+                "dsh-desktop: could not refresh the staged {} plugin: {why}",
+                preset.package
+            );
+        }
+    }
+}
+
 /// Put [`SIGNAL`] in, once, on the first launch that finds it missing — and
 /// keep the staged copy of it current on every launch after that.
 ///
@@ -3794,8 +3825,8 @@ mod tests {
         }
     }
 
-    /// The plugin this app ships inside itself, checked against the plugin
-    /// itself.
+    /// The plugins this app ships inside itself, checked against the plugins
+    /// themselves — the signal plugin, and the watchdog beside it.
     ///
     /// Three things have to line up and none is checked anywhere else. The
     /// spec has to name a directory that is really there — `bundled:` is
@@ -3815,12 +3846,11 @@ mod tests {
         let raw = std::fs::read_to_string(root.join("src-tauri/resources").join(PRESETS))
             .expect("the shipped preset list");
 
-        let mut found = 0;
+        let mut signals = 0;
         for preset in parse(&raw) {
             let Some(name) = preset.spec.strip_prefix(BUNDLED) else {
                 continue;
             };
-            found += 1;
 
             let manifest = root.join(name).join("package.json");
             let manifest = std::fs::read_to_string(&manifest)
@@ -3834,22 +3864,26 @@ mod tests {
                 "{} would install under a different name than the list expects",
                 preset.id
             );
-            assert_eq!(
-                preset.package, SIGNAL,
-                "the gate in `signalling` names a different plugin than the list ships"
-            );
-            // And the id, because `adopt` installs this preset by naming it —
+            // The id too. `adopt` installs the signal preset by naming it —
             // `install` looks its `ids` up in the list, so an id that drifted
             // off the package name would leave the first-launch install
             // failing with "no preset called dsh-desktop-signal" while
-            // everything a user can reach by hand kept working.
+            // everything a user can reach by hand kept working. Every bundled
+            // preset is held to it, so the next one does not drift either.
             assert_eq!(
-                preset.id, SIGNAL,
-                "`adopt` asks for this preset by id and would not find it"
+                preset.id, preset.package,
+                "{} is looked up by id and would not be found by its package name",
+                preset.id
             );
+            if preset.package == SIGNAL {
+                signals += 1;
+            }
         }
 
-        assert_eq!(found, 1, "the signal plugin should be on the shipped list");
+        assert_eq!(
+            signals, 1,
+            "the gate in `signalling` names a plugin the list should ship exactly once"
+        );
     }
 
     /// The gate every notification passes: the plugin is there, or it is not.
