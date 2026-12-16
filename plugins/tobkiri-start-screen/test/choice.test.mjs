@@ -136,6 +136,12 @@ test('client checks both ledgers and the actual owner, active winner, release an
   module.rev = 'deadbeef0000';
   assert(!matches());
   module.rev = choice.rev;
+  const newer = { ...choice, version: '0.3.0-rc.3' };
+  scope.modules.manifest.release.version = newer.version;
+  assert(live({ choices: [newer] }, newer.id));
+  assert(!matches());
+  scope.modules.manifest.release.version = '0.3.0-rc.2';
+  assert(!live({ choices: [{ ...newer, version: '0.3.0-rc.2' }] }, newer.id));
   scope.modules.manifest.release.version = 'unsupported';
   assert(!matches());
 });

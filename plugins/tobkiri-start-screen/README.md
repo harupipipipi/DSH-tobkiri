@@ -4,7 +4,7 @@ DSH Web のサイドバーに「起動画面」を追加する任意のバンド
 
 ## 使い方
 
-1. 内容を確認し、必要なローカルプロファイルだけに追加します。例（リポジトリ直下、公式 npm 版 DSH 0.3.0-rc.1）：
+1. 内容を確認し、必要なローカルプロファイルだけに追加します。例（リポジトリ直下、公式 npm 版 DSH 0.3.0-rc.1 または 0.3.0-rc.3）：
 
    ```sh
    dsh plugin --profile web add ./plugins/tobkiri-start-screen
@@ -23,7 +23,7 @@ DSH Web のサイドバーに「起動画面」を追加する任意のバンド
 
 ### 対象の宣言
 
-対象は公式 npm 版 0.3.0-rc.1 の次の組です。公開中の [クライアントグラフ](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/modules/src/index.ts#L742-L768) を基に、Host は拡張の実パッケージ名・版・配布された `lib/client.js` の SHA-256 を、Web はグラフのリビジョンとスロットの登録元を確認します。同じ版名でも再ビルドで配布物が異なれば候補にしません。
+対象は公式 npm 版 0.3.0-rc.1 と 0.3.0-rc.3 の次の組だけです。公開済みの配布物を版ごとに照合します。公開中の [クライアントグラフ](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/client/modules/src/index.ts#L742-L768) を基に、Host は拡張の実パッケージ名・版・配布された `lib/client.js` の SHA-256 を、Web はグラフのリビジョンとスロットの登録元を確認します。同じ版名でも配布物のハッシュが異なれば候補にしません。DSH の版を切り替えた場合は古い選択を書き換えず通常の会話に戻り、新しい版の画面は明示的に選び直します。
 
 | 画面 | 拡張 | 主画面とサイドバーの ID |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ DSH Web のサイドバーに「起動画面」を追加する任意のバンド
 
 ## テスト
 
-このディレクトリで `npm test` を実行します。Web 結合テストは Playwright が解決できる環境と、公式 `@deepseek-ai/dsh@0.3.0-rc.1` と依存関係を配置済みの独立した npm prefix が必要です。
+このディレクトリで `npm test` を実行します。Web 結合テストは Playwright が解決できる環境と、公式 `@deepseek-ai/dsh@0.3.0-rc.1` または `@deepseek-ai/dsh@0.3.0-rc.3` と依存関係を配置済みの独立した npm prefix が必要です。対応を確認する場合は両方の prefix で同じ結合テストを実行します。
 
 ```sh
 DSH_RUNTIME=/path/to/test-prefix CHROMIUM=/path/to/chromium npm run test:web

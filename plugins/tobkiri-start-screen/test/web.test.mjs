@@ -6,12 +6,13 @@ import { web } from './fixture.mjs';
 
 const task = '自動化タスク', plugins = 'プラグイン', normal = '通常起動（会話）';
 const read = file => readFileSync(file, 'utf8');
-const storedTask = JSON.stringify({
-  extension: '@deepseek-ai/dsh-client-ui-schedule', version: '0.3.0-rc.1', id: 'schedules',
+const taskFor = version => JSON.stringify({
+  extension: '@deepseek-ai/dsh-client-ui-schedule', version, id: 'schedules',
 }) + '\n';
 
 test('real Web: two profiles, two panels, new ports, normal settings and explicit reset', async t => {
-  const { create, boot } = await web(t);
+  const { create, boot, version } = await web(t);
+  const storedTask = taskFor(version);
   const a = create('example-a'), b = create('example-b');
   const previous = [];
   for (const [profile, target] of [[a, plugins], [b, task]]) {
@@ -60,7 +61,8 @@ test('real Web: two profiles, two panels, new ports, normal settings and explici
 });
 
 test('real Web: unknown, disabled and shadowed destinations require a fresh choice', async t => {
-  const { create, boot } = await web(t);
+  const { create, boot, version } = await web(t);
+  const storedTask = taskFor(version);
   const a = create('invalid');
   const invalid = JSON.stringify({ extension: 'example.invalid', id: 'https://invalid.invalid/hidden', version: '1' });
   writeFileSync(a.file, invalid);
@@ -93,7 +95,8 @@ test('real Web: unknown, disabled and shadowed destinations require a fresh choi
 });
 
 test('real Web: a delayed initial response never overrides the user', async t => {
-  const { create, boot } = await web(t);
+  const { create, boot, version } = await web(t);
+  const storedTask = taskFor(version);
   const x = create('late');
   writeFileSync(x.file, storedTask);
   const { promise, resolve } = Promise.withResolvers();
@@ -104,4 +107,25 @@ test('real Web: a delayed initial response never overrides the user', async t =>
   await wait(200);
   await ui.expectPanel('plugin-manager');
   assert.equal(read(x.file), storedTask);
+});
+
+test('real Web: another verified version remains unmodified until explicit reselection', async t => {
+  const { create, boot, version } = await web(t);
+  const x = create('version-reselection');
+  const old = taskFor(version === '0.3.0-rc.1' ? '0.3.0-rc.3' : '0.3.0-rc.1');
+  writeFileSync(x.file, old);
+  const ui = await boot(x);
+  await ui.expectPanel('conversation');
+  assert.equal(read(x.file), old);
+  assert.deepEqual(ui.actions, ['read']);
+  await ui.open();
+  await ui.dialog.getByRole('status').getByText(/対象外の版/).waitFor();
+  assert(await ui.radio(task).isEnabled());
+  await ui.choose(task);
+  await ui.expectPanel('conversation');
+  assert.equal(read(x.file), taskFor(version));
+  assert.equal(read(x.patch), x.initial);
+  const later = await boot(x);
+  await later.expectPanel('schedule');
+  assert.deepEqual(later.actions, ['read']);
 });

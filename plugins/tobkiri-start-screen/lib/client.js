@@ -2,7 +2,7 @@ window.__ModuleLoader__.load({
   id: 'tobkiri-start-screen',
   factory(require) {
     const { createElement: h, useRef, useState } = require('react');
-    const version = '0.3.0-rc.1';
+    const supported = new Set(['0.3.0-rc.1', '0.3.0-rc.3']);
     const known = [
       { id: 'plugins', extension: '@deepseek-ai/dsh-client-ui-plugin-manager', label: 'プラグイン' },
       { id: 'schedules', extension: '@deepseek-ai/dsh-client-ui-schedule', label: '自動化タスク' },
@@ -21,7 +21,8 @@ window.__ModuleLoader__.load({
     // winner alone would silently pick one of several contributors.
     function available(ctx, view, id) {
       const panel = known.find(item => item.id === id);
-      if (!panel || ctx.modules.manifest.release?.version !== version) return false;
+      const version = ctx.modules.manifest.release?.version;
+      if (!panel || !supported.has(version)) return false;
       const choices = view.choices.filter(item => item.id === id);
       const rows = ctx.modules.manifest.modules.filter(item => item.id === panel.extension);
       if (choices.length !== 1 || choices[0].extension !== panel.extension || choices[0].version !== version ||
@@ -161,7 +162,7 @@ window.__ModuleLoader__.load({
                   h('input', { type: 'radio', name: 'tobkiri-panel', checked: choice === id,
                     'aria-label': label, disabled: !ready, onChange: () => { choose(id); tell(''); } }),
                   h('span', null, label, h('small', null,
-                    !id ? '起動画面の指定を解除' : ready ? extension + ' · ' + version : '未導入・登録の重複・版違い')));
+                    !id ? '起動画面の指定を解除' : ready ? extension + ' · ' + view.choices.find(candidate => candidate.id === id).version : '未導入・登録の重複・版違い')));
               })),
             h('p', null, 'ツールやファイルの権限は変わりません。別のプロファイルは DSH 起動時に --profile で選びます。')),
           h('div', { role: 'status' }, note),

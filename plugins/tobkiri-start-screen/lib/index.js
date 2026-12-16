@@ -2,23 +2,33 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-const version = '0.3.0-rc.1';
+// Review a separate official Web artifact set for every supported release.
+const releases = new Map([
+  ['0.3.0-rc.1', {
+    plugins: '0fad6320d976c3d4ccf66793d7215a4ca34ec8ff4621a628c2c81fda96cf82a4',
+    schedules: 'c76488af806f3792aff4ae518a9a042be3b85fb45c55a594c10164732cb4483f',
+  }],
+  ['0.3.0-rc.3', {
+    plugins: '9d75c17b7d3f36420020fa755d2a3d8d0d114db11eefaba7ac974dca90bfe56d',
+    schedules: 'c76488af806f3792aff4ae518a9a042be3b85fb45c55a594c10164732cb4483f',
+  }],
+]);
 // Reviewed npm Web artifacts. A module name or the registry's display label
 // alone is not an identity. Never resolve an import from a stored string.
 const panels = [
-  { id: 'plugins', extension: '@deepseek-ai/dsh-client-ui-plugin-manager',
-    sha256: '0fad6320d976c3d4ccf66793d7215a4ca34ec8ff4621a628c2c81fda96cf82a4' },
-  { id: 'schedules', extension: '@deepseek-ai/dsh-client-ui-schedule',
-    sha256: 'c76488af806f3792aff4ae518a9a042be3b85fb45c55a594c10164732cb4483f' },
+  { id: 'plugins', extension: '@deepseek-ai/dsh-client-ui-plugin-manager' },
+  { id: 'schedules', extension: '@deepseek-ai/dsh-client-ui-schedule' },
 ];
 
-function identity({ id, extension }) {
+function identity({ id, extension }, version) {
   return { extension, version, id };
 }
 
 function catalog(modules) {
   const graph = modules.graph();
-  if (graph.release?.version !== version) return [];
+  const version = graph.release?.version;
+  const hashes = releases.get(version);
+  if (!hashes) return [];
   const result = [];
   for (const panel of panels) {
     const rows = graph.entries.filter(row => row.id === panel.extension);
@@ -29,7 +39,7 @@ function catalog(modules) {
       const pkg = JSON.parse(readFileSync(join(dirname(path), '..', 'package.json'), 'utf8'));
       if (pkg.name !== panel.extension || pkg.version !== version) continue;
       const hash = createHash('sha256').update(readFileSync(path)).digest('hex');
-      if (hash === panel.sha256) result.push({ ...identity(panel), rev: rows[0].rev });
+      if (hash === hashes[panel.id]) result.push({ ...identity(panel, version), rev: rows[0].rev });
     } catch { /* A file missing during a hot reload is not selectable. */ }
   }
   return result;
@@ -42,20 +52,22 @@ function location(p) {
   return join(p.dir, '.tobkiri-start-screen.json');
 }
 
-const encode = panel => JSON.stringify(identity(panel)) + '\n';
+const encode = ({ extension, version, id }) => JSON.stringify({ extension, version, id }) + '\n';
 function state(scope, key, path) {
   const file = lstatSync(path, { throwIfNoEntry: false });
   if (file && (!file.isFile() || file.nlink !== 1 || file.size > 2048)) throw Error('unsupported selection');
   const raw = file ? readFileSync(path, 'utf8') : undefined;
   // Canonical bytes reject duplicates, unknown fields, versions, URLs and
   // scripts without ever interpreting file contents or returning them.
-  const panel = panels.find(entry => encode(entry) === raw);
+  const preference = [...releases.keys()].flatMap(version => panels.map(panel => identity(panel, version)))
+    .find(entry => encode(entry) === raw);
   const choices = catalog(scope.clientModules);
-  const selected = choices.find(item => item.id === panel?.id);
+  // A stored choice from the other release is preserved, never reinterpreted.
+  const selected = choices.find(item => item.id === preference?.id && item.version === preference.version);
   const profile = scope.profileContext.name;
   const token = createHmac('sha256', key).update(JSON.stringify([profile, raw, choices])).digest('hex');
   return { profile, token, choices, selected: selected?.id ?? null,
-    status: !file ? 'default' : !panel ? 'invalid' : !selected ? 'missing' : 'saved' };
+    status: !file ? 'default' : !preference ? 'invalid' : !selected ? 'missing' : 'saved' };
 }
 
 // A read has no side effects. Create a temporary file only for an explicit
