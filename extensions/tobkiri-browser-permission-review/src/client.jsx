@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { readManifest, compare, sections } from './review.js'
 import css from './panel.css'
 
@@ -35,18 +35,41 @@ export const inject = []
 export function apply(ctx) {
   ctx.inject(['slots', 'connection'], scope => {
     // Only a page-visibility guard. Never a browser grant or an authority for installation.
-    let current = true
-    const permitted = () => {
+    const { generation, state } = scope.connection ?? {}
+    const localOwner = () => {
       const baseline = globalThis.__DSH_REMOTE_ACCESS__
-      return current && baseline?.type === 'baseline' && baseline.owner === true &&
-        scope.connection.isLoopback === true
+      return baseline?.type === 'baseline' && baseline.owner === true &&
+        scope.connection?.isLoopback === true
     }
-    if (!permitted()) return
-    scope.on('connection/reset', () => { current = false })
-    const api = { permitted, reset: fn => scope.on('connection/reset', fn) }
+    if (!localOwner() || ![generation, state].every(source =>
+      typeof source?.getSnapshot === 'function' && typeof source.subscribe === 'function')) return
+
+    // A cold page's first ready also emits connection/reset. Ignore that
+    // one notification only while establishing generation one. A reset
+    // after readiness was already established revokes even without a new id.
+    let awaitingInitialReset = generation.getSnapshot() === undefined
+    let revoked = false
+    const resetListeners = new Set()
+    scope.on('connection/reset', () => {
+      if (revoked) return
+      const initial = awaitingInitialReset && localOwner() && state.getSnapshot() === 'connected' &&
+        generation.getSnapshot()?.id === 1
+      awaitingInitialReset = false
+      revoked = !initial
+      for (const notify of resetListeners) notify()
+    })
+    const permitted = () => !awaitingInitialReset && !revoked && localOwner() &&
+      state.getSnapshot() === 'connected' && generation.getSnapshot()?.id === 1
+    const subscribe = update => {
+      const offGeneration = generation.subscribe(update)
+      const offState = state.subscribe(update)
+      resetListeners.add(update)
+      return () => { resetListeners.delete(update); offState(); offGeneration() }
+    }
+    const api = { permitted, subscribe }
     scope.slots.inject('main', () => scope.slots.register({
       name: 'main', key: id, inject: () => ({ api }),
-    }, Panel))
+    }, ReadyPanel))
     scope.slots.inject('sidebar.panellist', () => scope.slots.register({
       name: 'sidebar.panellist', id, order: 16, label: () => label,
     }, Icon))
@@ -86,6 +109,11 @@ function Comparison({ candidate, previous }) {
   </div>
 }
 
+function ReadyPanel({ api }) {
+  const permitted = useSyncExternalStore(api.subscribe, api.permitted)
+  return permitted ? <Panel api={api}/> : <p role="status">接続が変わりました。再読み込みしてください。</p>
+}
+
 function Panel({ api }) {
   const [files, setFiles] = useState({})
   const [view, setView] = useState({})
@@ -95,11 +123,7 @@ function Panel({ api }) {
     setFiles(next)
     setView(message)
   }
-  useEffect(() => {
-    const off = api.reset(() => clear({}, { reset: true }))
-    return () => { ++generation.current; off() }
-  }, [api])
-  if (view.reset || !api.permitted()) return <p role="status">接続が変わりました。再読み込みしてください。</p>
+  useLayoutEffect(() => () => { ++generation.current }, [api])
 
   function choose(event, key) {
     const element = event.currentTarget
