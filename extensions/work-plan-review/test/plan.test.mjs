@@ -238,3 +238,18 @@ test('read-only RPC accepts only scope + cursor; strict result rejects extra pay
   r.team.tasks[0].description = 'PRIVATE';
   assert(!valid(r));
 });
+
+test('an opinion or pending reply belongs only to the currently ready connection generation', () => {
+  const { isCurrentGeneration } = contract;
+  let snapshot;
+  const source = { getSnapshot: () => snapshot };
+  assert.equal(isCurrentGeneration(source, undefined), false);
+  snapshot = { id: 1 };
+  const original = snapshot.id;
+  assert.equal(isCurrentGeneration(source, original), true);
+  snapshot = undefined;
+  assert.equal(isCurrentGeneration(source, original), false);
+  snapshot = { id: 2 };
+  assert.equal(isCurrentGeneration(source, original), false);
+  assert.equal(isCurrentGeneration(source, snapshot.id), true);
+});

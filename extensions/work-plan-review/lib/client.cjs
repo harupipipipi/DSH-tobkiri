@@ -92,7 +92,11 @@
     if (form.outcome === 'drift' && !plain(form.correction, 300)) return '修正案を記入してください。';
     return '';
   }
-  if (typeof window === 'undefined') { module.exports = { wire, seq, session, valid, targets, review, comparison }; return; }
+  const isCurrentGeneration = (source, id) => id !== undefined && source.getSnapshot()?.id === id;
+  if (typeof window === 'undefined') {
+    module.exports = { wire, seq, session, valid, targets, review, comparison, isCurrentGeneration };
+    return;
+  }
 
   window.__ModuleLoader__.load({
     id: pkg,
@@ -187,13 +191,13 @@
           h('small', null, 'この版を再照合した時点の本人の判断です。独立評価や達成の証明ではありません。'));
       }
       function install(ctx) {
-        const rpc = ctx.remote[namespace], resets = new Set();
-        ctx.on('connection/reset', () => { for (const invalidate of resets) invalidate(); });
-        function Page({ sessionId, signal }) {
+        const rpc = ctx.remote[namespace], connection = ctx.connection.generation;
+        function Page({ sessionId, signal, connectionId }) {
           const [view, show] = React.useState(null);
           const [busy, setBusy] = React.useState(false);
           const epoch = React.useRef(0), reading = React.useRef(false);
           const binding = ctx.sessions.binding(sessionId);
+          const connected = () => !signal.aborted && isCurrentGeneration(connection, connectionId);
           const invalidate = React.useCallback(() => {
             epoch.current++;
             reading.current = false;
@@ -201,9 +205,8 @@
             setBusy(false);
           }, []);
           React.useEffect(() => {
-            resets.add(invalidate);
             const unsubscribe = binding?.eventSource.subscribe(invalidate);
-            return () => { epoch.current++; reading.current = false; resets.delete(invalidate); unsubscribe?.(); };
+            return () => { epoch.current++; reading.current = false; unsubscribe?.(); };
           }, [binding, invalidate]);
           React.useEffect(() => {
             if (!view?.expires) return;
@@ -212,7 +215,7 @@
           }, [view, invalidate]);
 
           async function read(form) {
-            if (reading.current || !binding || signal.aborted) return;
+            if (reading.current || !binding || !connected()) return;
             const generation = ++epoch.current;
             const expires = form ? view.expires : Date.now() + 120000;
             reading.current = true;
@@ -225,7 +228,7 @@
               if (!seq(last)) throw Error();
               // No text from the form or the conversation goes into the request.
               const reply = await rpc.read(sessionId, last);
-              if (signal.aborted || generation !== epoch.current) return;
+              if (!connected() || generation !== epoch.current) return;
               const r = reply.value;
               if (!reply.ok || !valid(r) || r.kind !== 'ready' || r.last !== last
                 || binding !== ctx.sessions.binding(sessionId)) throw Error();
@@ -233,9 +236,9 @@
                 show({ kind: 'stale' });
               } else show({ kind: 'ready', report: r, form, expires });
             } catch {
-              if (!signal.aborted && generation === epoch.current) show({ kind: 'unknown' });
+              if (connected() && generation === epoch.current) show({ kind: 'unknown' });
             } finally {
-              if (generation === epoch.current) { reading.current = false; setBusy(false); }
+              if (connected() && generation === epoch.current) { reading.current = false; setBusy(false); }
             }
           }
           return h('section', { 'aria-label': title, className: 'tk-plan' },
@@ -253,8 +256,14 @@
         }
         function Body({ useTabInfo, sessionId }) {
           const { tab } = useTabInfo();
-          return !tab.visible || tab.signal.aborted ? null
-            : h(Page, { key: JSON.stringify([sessionId, tab.id]), sessionId, signal: tab.signal });
+          const connectionId = React.useSyncExternalStore(connection.subscribe, connection.getSnapshot)?.id;
+          if (!tab.visible || tab.signal.aborted) return null;
+          if (connectionId === undefined) return h('section', { 'aria-label': title, className: 'tk-plan' },
+            h('style', null, css), h('h2', null, title),
+            h('p', { role: 'status' }, '接続を確認できません。再接続後は現在のプランを読み直してください。'));
+          // Never reuse a previous transport's opinion, input, or pending reply.
+          return h(Page, { key: JSON.stringify([sessionId, tab.id, connectionId]),
+            sessionId, signal: tab.signal, connectionId });
         }
         ctx.remoteAccess.whenAccess(namespace + '/read', function* () {
           const slot = 'sidebar.right.pane.tab';
@@ -266,7 +275,7 @@
       return { inject: ['remote'], async apply(ctx) {
         if (!ctx.remote.$host.isLoopback) return;
         await ctx.remote.$mount(wire);
-        ctx.inject(['remote', 'remote.' + namespace, 'remoteAccess', 'slots', 'sidebarRightTabs', 'sessions'], install);
+        ctx.inject(['remote', 'remote.' + namespace, 'connection', 'remoteAccess', 'slots', 'sidebarRightTabs', 'sessions'], install);
       } };
     },
   });

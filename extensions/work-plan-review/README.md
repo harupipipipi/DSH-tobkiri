@@ -37,7 +37,7 @@ Goal と Todo の片方だけでも利用できます。両方が空なら判定
 - [Goal の現行値](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/goal/goal/src/index.ts#L271-L283) を、[同じ末尾番号の投影](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/session/session-projection/src/index.ts#L561-L579) と照合。継続の有効・解除はその Host の観測値です。[Todo](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/todo/tool-todo/src/index.ts#L153-L171) は全置換で次の turn/start に消えるので、末尾番号と一覧内の順番で区別します。同じ文言でも同一視しません。[Team](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/team/agent-team/src/types.ts#L78-L104) の失敗時に古い値を流用しません。
 - [予定](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/schedule/schedule/src/index.ts#L345-L357) は Workspace の読取側からこの会話宛の稼働対象だけを数えます。全体カタログ、予定本文、停止・登録 API は使いません。サービスがなければ不明です。[入力待ち](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/api/session-controller/src/state/controller.ts#L164-L171) は Gateway で転送中の種別別件数です。0 件でも個別の解決や承認を意味しません。
 - 要求は会話 ID と表示中の末尾番号だけです。返すのは上記表示用のテキスト・版・状態・件数と一時的な比較値です。Team の詳細説明、書込範囲、予定名や ID は返しません。Todo・Team 各256件、応答 JSON 65,536 UTF-16 単位以内。上限や検証を満たさなければ結果を出しません。
-- 所見や根拠はこのパネルのメモリにだけ置き、送信・独自保存しません。会話履歴の更新、再読込、パネルを離れる、接続リセット、初回読取から2分で破棄します。履歴に残らない予定や待機の変化は再照合時に判別できる範囲のみ。別の予定変更でも安全側に失効することがあります。**リアルタイム監視、永続化の保証、変更操作の承認ではありません。**
+- 所見や根拠はこのパネルのメモリにだけ置き、送信・独自保存しません。会話履歴の更新、再読込、パネルを離れる、通信切断、初回読取から2分で破棄します。再接続後は以前の所見を復元しないため、明示的に読み直してください。履歴に残らない予定や待機の変化は再照合時に判別できる範囲のみ。別の予定変更でも安全側に失効することがあります。**リアルタイム監視、永続化の保証、変更操作の承認ではありません。**
 
 ## 検証
 
