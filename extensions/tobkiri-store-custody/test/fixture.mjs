@@ -15,7 +15,8 @@ export async function web(t) {
   assert.ok(process.env.DSH_RUNTIME, 'Set DSH_RUNTIME to an isolated official DSH npm prefix.');
   const modules = resolve(process.env.DSH_RUNTIME, 'node_modules');
   const manifest = join(modules, '@deepseek-ai/dsh/package.json');
-  assert.equal(JSON.parse(readFileSync(manifest, 'utf8')).version, '0.3.0-rc.1');
+  const version = JSON.parse(readFileSync(manifest, 'utf8')).version;
+  assert.ok(['0.3.0-rc.1', '0.3.0-rc.3'].includes(version), 'Use the exact official rc.1 or rc.3 runtime.');
   const { initProfile } = await import(pathToFileURL(createRequire(manifest).resolve('@deepseek-ai/dsh-app-boot')));
   const { chromium } = createRequire(import.meta.url)('playwright');
   const home = mkdtempSync(join(tmpdir(), 'dsh-store-custody-'));

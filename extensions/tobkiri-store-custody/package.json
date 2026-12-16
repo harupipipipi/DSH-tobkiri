@@ -14,12 +14,14 @@
     "./package.json": "./package.json"
   },
   "files": ["lib", "cordis.patch.yml"],
-  "engines": { "dsh": "0.3.0-rc.1", "node": ">=24.22.3" },
+  "engines": { "dsh": "0.3.0-rc.1 || 0.3.0-rc.3", "node": ">=24.22.3" },
   "dsh": {
     "manifestVersion": 1,
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": { "platform": "web" }
   },
-  "dependencies": { "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1", "zod": "4.6.6" },
+  "dependencies": { "zod": "4.6.6" },
+  "peerDependencies": { "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.1 || 0.3.0-rc.3" },
+  "devDependencies": { "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.3" },
   "scripts": { "test": "node --test test/custody.test.mjs", "test:web": "node --test test/web.test.mjs" }
 }
