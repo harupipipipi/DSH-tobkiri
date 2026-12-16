@@ -1,0 +1,123 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+import { web } from './fixture.mjs';
+
+test('official DSH Web: owner opt-in, separate entries, removal, restart, transfer and damaged medium', async t => {
+  const kit = await web(t), one = kit.create('one'), two = kit.create('two');
+  const media = join(kit.state, 'storages');
+  const books = () => readdirSync(media).filter(x => x.startsWith('tobkiri_custody_book_') && x.endsWith('.json'));
+  const boot = async profile => {
+    const ui = await kit.boot(profile);
+    const { button, dialog, post } = ui;
+    await button('表示データの管理').waitFor();
+    assert.deepEqual(ui.actions, []);
+    await ui.open();
+    const approve = async () => {
+      await button('承認して確定').click();
+      await dialog.getByRole('status').filter({ hasText: '保存しました。' }).waitFor();
+      return (await dialog.getByRole('status').textContent()).split('：')[1];
+    };
+    const inspect = async () => (await post('owner', { op: 'status' })).body;
+    return { ...ui, inspect, approve };
+  };
+  const a = await boot(one);
+  assert.equal(books().length, 0);
+  assert.deepEqual((await a.inspect()).active, ['cards', 'grid']);
+  assert.equal((await a.post('owner', { op: 'status', profile: 'two' })).status, 400);
+  await a.button('専用ストアを登録').click();
+  assert.equal(books().length, 0);
+  await a.approve();
+  const initialized = await a.inspect();
+  assert.equal(initialized.stores.limit.phase, 'unused');
+  assert.equal(books().length, 1);
+  await a.dialog.getByLabel('並び順', { exact: true }).selectOption('oldest');
+  await a.approve();
+  const before = await a.inspect();
+  const book = join(media, books()[0]);
+  const bytes = readFileSync(book);
+  assert.deepEqual((await a.post('grid', { op: 'view', stamp: before.stamp })).body.settings, {});
+  assert.equal((await a.post('grid', { op: 'prepare', action: 'write', slot: 'order',
+    stamp: before.stamp, value: 'newest' })).status, 403);
+  await a.button('表').click();
+  await a.dialog.locator('table').waitFor();
+  assert.equal(await a.dialog.getByRole('combobox').count(), 0);
+  assert.deepEqual(readFileSync(book), bytes);
+
+  const b = await boot(two);
+  assert.equal((await b.inspect()).rev, 0);
+  assert.equal((await b.post('cards', { op: 'view', stamp: before.stamp })).status, 409);
+  await b.button('専用ストアを登録').click();
+  await b.approve();
+  assert.equal(books().length, 2);
+  const other = join(media, books().find(x => join(media, x) !== book));
+  await b.button('表示件数を共有に変更').click();
+  await b.approve();
+  await b.button('表').click();
+  await b.dialog.locator('table').waitFor();
+  await b.dialog.getByLabel('表示件数', { exact: true }).selectOption('20');
+  await b.dialog.getByText(/初回の書込許可と保存/).waitFor();
+  await b.approve();
+  assert.equal((await b.inspect()).stores.limit.allowed, 'grid');
+  await b.button('表示件数を読取専用に変更').click();
+  await b.approve();
+  assert(await b.dialog.getByLabel('表示件数', { exact: true }).isDisabled());
+  assert.equal((await b.inspect()).stores.limit.allowed, null);
+  const untouched = readFileSync(other);
+  assert.deepEqual(readFileSync(book), bytes);
+
+  one.setDisabled('cards');
+  const c = await boot(one);
+  assert.deepEqual((await c.inspect()).active, ['grid']);
+  assert.equal((await c.post('cards', { op: 'view', stamp: before.stamp })).status, 409);
+  assert.equal(await c.dialog.getByRole('combobox').count(), 0);
+  await c.button('並び順を表へ引き渡す').click();
+  await c.button('取消').click();
+  await c.dialog.getByText('取り消しました。').waitFor();
+  assert.deepEqual(readFileSync(book), bytes);
+  await c.button('並び順を表へ引き渡す').click();
+  const id = await c.dialog.locator('section.warn code').textContent();
+  // Let the real Host commit, then lose its reply. Do not send the
+  // operation again. The same ID remains available for reconciliation.
+  await c.page.route('**/tobkiri/store-custody/owner', async route => {
+    const response = await route.fetch();
+    assert.equal((await response.json()).receipt.id, id);
+    await route.abort();
+  }, { times: 1 });
+  await c.button('承認して確定').click();
+  await c.dialog.getByRole('status').filter({ hasText: '結果を確認できません' }).waitFor();
+  await c.button('再読込').click();
+  await c.dialog.getByText('one', { exact: true }).waitFor();
+  assert.equal(await c.dialog.getByLabel('並び順', { exact: true }).inputValue(), 'oldest');
+  const result = await c.inspect();
+  assert.equal(result.rev, 3);
+  assert.equal(result.stores.order.owner, 'grid');
+  assert.equal(result.stores.order.mode, 'private');
+  assert.equal(result.stores.limit.owner, 'cards');
+  assert.equal((await c.post('owner', { op: 'approve', id })).status, 409);
+  await c.button('表示件数の設定を削除').click();
+  await c.approve();
+  assert.equal((await c.inspect()).stores.limit.phase, 'erased');
+
+  one.setDisabled();
+  const d = await boot(one);
+  const after = await d.inspect();
+  assert.equal(after.rev, 4);
+  assert.equal(after.receipts.filter(r => r.id === id).length, 1);
+  assert.deepEqual((await d.post('cards', { op: 'view', stamp: after.stamp })).body.settings, {});
+  await d.dialog.getByText('操作 ID で照合', { exact: true }).click();
+  await d.dialog.getByLabel('操作 ID', { exact: true }).fill(id);
+  await d.button('照合する').click();
+  await d.dialog.getByRole('status').filter({ hasText: '保存確認済み：引き渡し / 版 3' }).waitFor();
+  assert.deepEqual(readFileSync(other), untouched);
+  await kit.stop();
+  renameSync(book, book + '.withheld');
+  const e = await kit.boot(one);
+  await e.button('表示データの管理').click();
+  await e.dialog.getByText(/保存記録が不足/).waitFor();
+  assert.equal(await e.button('専用ストアを登録').count(), 0);
+  assert.equal((await e.post('owner', { op: 'status' })).status, 503);
+  assert.equal(books().length, 1);
+  assert.deepEqual(readFileSync(other), untouched);
+});
