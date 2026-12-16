@@ -145,60 +145,87 @@ window.__ModuleLoader__.load({
       '.th79 [role=alert]{border-inline-start:3px solid #df8b32;padding-inline:8px}',
     ].join('');
 
+    function observeGeneration(source, retire) {
+      const snapshot = () => source.getSnapshot()?.id;
+      return {
+        snapshot,
+        current: id => id !== undefined && id === snapshot(),
+        subscribe: notify => source.subscribe(() => { retire(); notify(); }),
+      };
+    }
+
     function Panel({ ctx, source }) {
       const session = R.useMemo(() => flow(ctx, source), [ctx, source]);
-      const [rows, show] = R.useState(null), [selected, pick] = R.useState(null);
-      const [message, write] = R.useState(''), [view, setView] = R.useState(null);
+      const [list, show] = R.useState(null), [candidate, pick] = R.useState(null);
+      const [message, write] = R.useState(''), [confirmation, setView] = R.useState(null);
       const [notice, tell] = R.useState(''), [busy, wait] = R.useState(false);
       const active = R.useRef(null);
-      function stop() {
+      const stop = R.useCallback(() => {
         active.current?.abort(); active.current = null; session.reset();
-      }
-      R.useEffect(() => stop, [session]);
+      }, [session]);
+      R.useEffect(() => stop, [stop]);
+      const sourceGeneration = ctx.connection.generation;
+      // The official store withdraws the generation at loss, before a new ready.
+      const connection = R.useMemo(() => observeGeneration(sourceGeneration, () => {
+        stop(); wait(false);
+        show(previous => previous === null ? null : { rows: [] });
+        pick(null); setView(null); tell('');
+        // Keep the typed text in this pane, not the old recipient or confirmation.
+      }), [sourceGeneration, stop]);
+      const generation = R.useSyncExternalStore(connection.subscribe, connection.snapshot);
+      const connected = generation !== undefined;
+      const fresh = connected && list?.generation === generation;
+      const rows = fresh ? list.rows : list === null ? null : [];
+      const selected = fresh ? candidate : null, view = fresh ? confirmation : null;
+      const connectionNotice = rows === null || fresh ? '' : connected
+        ? '接続が変わりました。宛先一覧を更新して、選び直してください。'
+        : '接続を確認できません。復旧後に宛先一覧を更新してください。';
+
       R.useEffect(() => {
         if (!rows?.length || busy) return;
         let disposed = false;
         const refresh = () => {
-          if (disposed || active.current) return;
+          if (disposed || active.current || !connection.current(generation)) return;
           const visible = rows.filter(session.visible);
           if (visible.length === rows.length) return;
-          show(visible);
+          show({ generation, rows: visible });
           if (visible.includes(selected)) return;
           session.reset(); setView(null); pick(null); tell(changed);
         };
         const off = ctx.sessions.list.subscribe(refresh);
         refresh();
         const timer = view && window.setTimeout(() => {
-          if (disposed || active.current) return;
+          if (disposed || active.current || !connection.current(generation)) return;
           session.reset(); setView(null); tell(expired);
         }, session.remaining(view));
         return () => { disposed = true; off(); window.clearTimeout(timer); };
-      }, [ctx, session, rows, selected, view, busy]);
+      }, [ctx, session, rows, selected, view, busy, connection, generation]);
       function cancel() {
         stop(); wait(false); show(null); setView(null); pick(null); write('');
         tell('取り消しました。宛先の入力欄は変更していません。');
       }
       async function run(op) {
-        if (active.current) return;
+        if (active.current || !connection.current(generation) || (op !== 'list' && !fresh)) return;
         const ctrl = new AbortController();
         active.current = ctrl; wait(true); tell('');
+        const live = () => active.current === ctrl && !ctrl.signal.aborted && connection.current(generation);
         try {
           if (op === 'list') {
-            show([]); pick(null); setView(null);
-            const list = await session.list(ctrl.signal);
-            if (!ctrl.signal.aborted) show(list);
+            show({ generation, rows: [] }); pick(null); setView(null);
+            const result = await session.list(ctrl.signal);
+            if (live()) show({ generation, rows: result });
           } else if (op === 'review') {
             const result = await session.review(selected, message, ctrl.signal);
-            if (!ctrl.signal.aborted) setView(result);
+            if (live()) setView(result);
           } else {
             await session.place(view, ctrl.signal);
-            show(null); write(''); pick(null); setView(null);
+            if (live()) { show(null); write(''); pick(null); setView(null); }
           }
         } catch (error) {
-          if (!ctrl.signal.aborted) {
+          if (live()) {
             tell(error instanceof Refusal ? error.message : '確認できません。再操作の前に宛先の入力欄を確認してください。');
             if (op !== 'list' && selected && error instanceof Refusal && error.message === changed) {
-              show(rows.filter(row => row !== selected));
+              show({ generation, rows: rows.filter(row => row !== selected) });
             }
             setView(null); pick(null);
           }
@@ -219,7 +246,7 @@ window.__ModuleLoader__.load({
         if (e.key === 'Escape' && !e.nativeEvent.isComposing && rows) cancel();
       } },
       h('style', null, css),
-      !rows ? btn('別の会話に下書き', () => run('list')) :
+      !rows ? btn('別の会話に下書き', () => run('list'), !connected) :
         h('div', { className: 'box' },
           h('strong', null, '未送信の下書き', view ? 'を確認' : 'を作成'),
           view ? h('div', null, describe(view.row),
@@ -228,24 +255,24 @@ window.__ModuleLoader__.load({
             h('div', null,
               h('p', null, 'このタブで最近開いた同じワークスペースの会話から、待機中のものを最大24件表示します。'),
               h('div', { className: 'choices', role: 'radiogroup', 'aria-label': '宛先の会話' }, ...rows.map(row => h('label', { key: row.id },
-                h('input', { type: 'radio', name: name + source, checked: selected === row, disabled: busy, onChange: () => { pick(row); tell(''); } }),
+                h('input', { type: 'radio', name: name + source, checked: selected === row, disabled: busy || !connected, onChange: () => { pick(row); tell(''); } }),
                 ' ', describe(row)))),
-              !busy && !rows.length && !notice && h('p', { role: 'status' }, '対象なし。宛先を一度このタブで開いてから戻り、更新してください。'),
+              !busy && !rows.length && !notice && !connectionNotice && h('p', { role: 'status' }, '対象なし。宛先を一度このタブで開いてから戻り、更新してください。'),
               (rows.length > 0 || message) && h('textarea', { rows: 3, value: message, disabled: busy,
                 placeholder: '手入力した文章のみ。機密情報は入力しないでください。', 'aria-label': '引き渡す文章',
                 onChange: e => { write(e.target.value); tell(''); } }),
               message && !plain(message) && h('p', { role: 'alert' }, message.length > 4000 ? '4,000文字以内で入力してください。' : invalid)),
           h('div', { className: 'bar' },
-            view ? btn('下書きを置いて開く', () => run('place'), busy, true)
-              : btn('内容を確認', () => run('review'), busy || !selected || !plain(message), true),
+            view ? btn('下書きを置いて開く', () => run('place'), busy || !connected, true)
+              : btn('内容を確認', () => run('review'), busy || !connected || !selected || !plain(message), true),
             view ? btn('編集に戻る', () => { session.reset(); setView(null); }, busy)
-              : btn('更新', () => run('list'), busy),
+              : btn('更新', () => run('list'), busy || !connected),
             btn('取消', cancel), busy && h('span', { role: 'status' }, '確認中…'))),
-      notice && h('p', { role: rows ? 'alert' : 'status' }, notice));
+      (connectionNotice || notice) && h('p', { role: rows ? 'alert' : 'status' }, connectionNotice || notice));
     }
 
     return {
-      inject: ['slots', 'remote', 'remoteAccess', 'sessions', 'uiSession', 'uiSession.sessionStatus', 'workspaces', 'uiWorkspace'],
+      inject: ['slots', 'connection', 'remote', 'remoteAccess', 'sessions', 'uiSession', 'uiSession.sessionStatus', 'workspaces', 'uiWorkspace'],
       apply(ctx) {
         if (!ctx.remote.$host.isLoopback) return;
         // Another page may have changed a retained composer's persisted
@@ -269,7 +296,7 @@ window.__ModuleLoader__.load({
         }, ({ handoffSource, useHandoffOwner }) => useHandoffOwner(value => value)
           ? h(Panel, { key: handoffSource, ctx, source: handoffSource }) : null));
       },
-      handoff: { flow, plain },
+      handoff: { flow, plain, observeGeneration },
     };
   },
 });

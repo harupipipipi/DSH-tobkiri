@@ -8,7 +8,7 @@ globalThis.window = { __ModuleLoader__: { load(entry) {
 } } };
 await import('../lib/client.js');
 delete globalThis.window;
-const { flow, plain } = plugin.handoff;
+const { flow, plain, observeGeneration } = plugin.handoff;
 const observable = value => ({ getSnapshot: () => value });
 const signal = new AbortController().signal;
 
@@ -132,4 +132,33 @@ test('local grants and eligibility are required before offering a candidate', as
   assert.deepEqual(await f.api.list(signal), []);
   f.blocked.add('from:tobkiri-session-handoff');
   await assert.rejects(f.api.list(signal), /権限/);
+});
+
+test('a withdrawn connection retires confirmation before notifying the UI; replacement needs fresh selection', () => {
+  let value = { id: 1 };
+  const listeners = new Set(), calls = [];
+  let pending = true;
+  const source = {
+    getSnapshot: () => value,
+    subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+  };
+  const store = observeGeneration(source, () => { pending = false; calls.push('retired'); });
+  const off = store.subscribe(() => calls.push(['notify', pending, store.snapshot()]));
+  assert.equal(store.snapshot(), 1);
+  assert.equal(store.current(1), true);
+
+  value = undefined;
+  assert.equal(store.current(1), false); // Even before the render subscriber runs.
+  assert.equal(store.current(undefined), false);
+  for (const notify of listeners) notify();
+  assert.deepEqual(calls, ['retired', ['notify', false, undefined]]);
+
+  value = { id: 2 };
+  for (const notify of listeners) notify();
+  assert.equal(pending, false);
+  assert.equal(store.current(1), false);
+  assert.equal(store.current(2), true);
+  assert.deepEqual(calls.at(-1), ['notify', false, 2]);
+  off();
+  assert.equal(listeners.size, 0);
 });
